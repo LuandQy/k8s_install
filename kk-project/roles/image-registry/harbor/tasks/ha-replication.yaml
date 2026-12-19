@@ -18,7 +18,7 @@
         CHECK_INTERVAL=2
         MAX_RETRIES=$((MAX_WAIT_SECONDS / CHECK_INTERVAL))
         for ((i=1; i<=MAX_RETRIES; i++)); do
-          response=$(curl $curl_opts -s -w "%{http_code}" -o /tmp/harbor_health_response.json "$HARBOR_URL")
+          response=$(curl $curl_opts --noproxy '*' -s -w "%{http_code}" -o /tmp/harbor_health_response.json "$HARBOR_URL")
           http_code=${response: -3}
           if [ "$http_code" -eq 200 ] && grep -q "\"status\":\"healthy\"" /tmp/harbor_health_response.json 2>/dev/null; then
             rm -f /tmp/harbor_health_response.json
@@ -29,7 +29,7 @@
           fi
         done
         rm -f /tmp/harbor_health_response.json
-        echo "ERROR: Harbor service did not became health within 5 minutes!"
+        echo "ERROR: Harbor service did not become healthy within 5 minutes!"
         exit 1
 
     - name: Harbor | Create registries for other harbor

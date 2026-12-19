@@ -11,7 +11,7 @@
 - name: Containerd | Terminate residual runtime shim processes
   ignore_errors: true
   command: |
-    pgrep -f "containerd-shim" | xargs -r kill -9
+    pkill -9 -x containerd-shim 2>/dev/null || true
 
 - name: Containerd | Remove all containerd-related files and binaries
   command: |

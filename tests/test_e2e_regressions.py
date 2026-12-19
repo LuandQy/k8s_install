@@ -557,6 +557,26 @@ print_delivery_summary
         self.assertIn('expandProbeBlocked', app)
         self.assertIn('state.validatedGeneration !== state.generation', app)
 
+    def test_uninstall_pkill_exact_and_harbor_curl_noproxy(self):
+        uninstall_root = ROOT / 'kk-project' / 'roles' / 'uninstall'
+        for yaml_file in uninstall_root.rglob('*.yaml'):
+            body = yaml_file.read_text(encoding='utf-8')
+            self.assertNotIn('pgrep -f', body, msg=f'unsafe pgrep -f in {yaml_file}')
+        k8s_uninstall = (uninstall_root / 'kubernetes' / 'tasks' / 'kubernetes.yaml').read_text(encoding='utf-8')
+        self.assertIn('pkill -9 -x', k8s_uninstall)
+        self.assertIn('kube-controller', k8s_uninstall)
+
+        harbor_root = ROOT / 'kk-project' / 'roles' / 'image-registry' / 'harbor'
+        for rel in (
+            'tasks/main.yaml',
+            'tasks/ha-replication.yaml',
+            'templates/harbor-registries.sh',
+            'templates/harbor-replications.sh',
+        ):
+            text = (harbor_root / rel).read_text(encoding='utf-8')
+            self.assertIn("--noproxy '*'", text, msg=f'missing --noproxy in {rel}')
+            self.assertNotIn('did not became health', text, msg=f'typo in {rel}')
+
 
 if __name__ == '__main__':
     unittest.main()

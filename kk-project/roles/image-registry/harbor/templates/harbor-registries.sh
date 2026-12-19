@@ -19,7 +19,7 @@ function createRegistries() {
   local http_code attempt
   http_code=""
   for attempt in $(seq 1 10); do
-    http_code=$(curl $curl_opts -s -o /dev/null -w "%{http_code}" \
+    http_code=$(curl $curl_opts --noproxy '*' -s -o /dev/null -w "%{http_code}" \
       -u "$auth" \
       -X POST \
       -H "Content-Type: application/json" \
@@ -48,7 +48,7 @@ createRegistries
 # Output the registry list as the sole stdout content so register_type: json
 # can parse it. Retry briefly on transient Harbor core startup errors.
 for attempt in $(seq 1 10); do
-  if list_out=$(curl $curl_opts -s -S -f \
+  if list_out=$(curl $curl_opts --noproxy '*' -s -S -f \
     -u "$auth" \
     -H "Content-Type: application/json" \
     "${base_url}/registries"); then

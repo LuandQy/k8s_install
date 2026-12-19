@@ -27,7 +27,7 @@ function createReplication() {
     exit 1
   fi
   local http_code
-  http_code=$(curl $curl_opts -s -o /dev/null -w "%{http_code}" -u '{{ printf "%s:%s" $.image_registry.auth.username $.image_registry.auth.password }}' -X POST -H "Content-Type: application/json" "${scheme}://{{ $.inventory_hostname }}:${port}/api/v2.0/replication/policies" -d "{\"name\": \"{{ printf "%s_%s" $.inventory_hostname . }}\", \"enabled\": true, \"deletion\":true, \"override\":true, \"replicate_deletion\":true, \"dest_registry\":{ \"id\": {{ $peerId }}, \"name\": \"{{ . }}\"}, \"trigger\": {\"type\": \"event_based\"}, \"dest_namespace_replace_count\":1 }")
+  http_code=$(curl $curl_opts --noproxy '*' -s -o /dev/null -w "%{http_code}" -u '{{ printf "%s:%s" $.image_registry.auth.username $.image_registry.auth.password }}' -X POST -H "Content-Type: application/json" "${scheme}://{{ $.inventory_hostname }}:${port}/api/v2.0/replication/policies" -d "{\"name\": \"{{ printf "%s_%s" $.inventory_hostname . }}\", \"enabled\": true, \"deletion\":true, \"override\":true, \"replicate_deletion\":true, \"dest_registry\":{ \"id\": {{ $peerId }}, \"name\": \"{{ . }}\"}, \"trigger\": {\"type\": \"event_based\"}, \"dest_namespace_replace_count\":1 }")
   if [ -z "$http_code" ] || { [[ ! "$http_code" =~ ^2 ]] && [ "$http_code" != "409" ]; }; then
     echo "ERROR: failed to create replication policy {{ $.inventory_hostname }}_{{ . }}, HTTP ${http_code}" >&2
     exit 1

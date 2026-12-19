@@ -34,7 +34,9 @@
 - name: Kubernetes | Terminate residual control plane and kubelet processes
   ignore_errors: true
   command: |
-    pgrep -f "kube-apiserver|kube-controller-manager|kube-scheduler|kubelet" | xargs -r kill -9
+    for proc in kube-apiserver kube-controller kube-scheduler kubelet; do
+      pkill -9 -x "$proc" 2>/dev/null || true
+    done
 
 - name: Kubernetes | Remove all residual Kubernetes files and directories
   command: |
