@@ -43,11 +43,36 @@ load_env() {
     : "${SSH_KNOWN_HOSTS:=}" "${SSH_KNOWN_HOSTS_SHA256:=}"
     : "${NTP_MAX_CORRECTION:=0.5}" "${NFS_VERSION:=4}" "${NFS_ANON_UID:=65534}" "${NFS_ANON_GID:=65534}"
     need jq
+    resolve_artifact_sha256_auto
     validate_env
     nfs_notice
     if [ "$COMPONENTS" != all ]; then
         ARCHES=()
         while IFS= read -r active; do parse_node "$active"; ARCHES+=("$NODE_ARCH"); done < <(active_node_lines)
+    fi
+}
+resolve_artifact_sha256_auto() {
+    [ -n "${ARTIFACT_FILE:-}" ] && [ -z "${ARTIFACT_SHA256:-}" ] || return 0
+    local cand sha='' base manifest
+    if [ -d "$ARTIFACT_FILE" ] && [ -f "$ARTIFACT_FILE/SHA256SUMS" ] && [ -f "$ARTIFACT_FILE/manifests.yaml" ]; then
+        sha="$(sha256_file "$ARTIFACT_FILE/SHA256SUMS" 2>/dev/null || true)"
+    elif [ -f "$ARTIFACT_FILE" ]; then
+        for cand in "${ARTIFACT_FILE}.sha256" "${ARTIFACT_FILE%.*}.sha256"; do
+            [ -f "$cand" ] || continue
+            sha="$(grep -Eo '[a-fA-F0-9]{64}' "$cand" 2>/dev/null | head -n 1 || true)"
+            [ -z "$sha" ] || break
+        done
+        if [ -z "$sha" ]; then
+            base="$(basename -- "$ARTIFACT_FILE")"
+            for manifest in "$(dirname -- "$ARTIFACT_FILE")/SHA256SUMS" "$(resolve_asset_subpath artifact)/SHA256SUMS"; do
+                [ -f "$manifest" ] || continue
+                sha="$(awk -v b="$base" '$1 ~ /^[a-fA-F0-9]{64}$/ {name=$2; sub(/^\*/,"",name); sub(/^\.\//,"",name); if (name==b || name ~ ("/" b "$")) {print tolower($1); exit}}' "$manifest" 2>/dev/null || true)"
+                [ -z "$sha" ] || break
+            done
+        fi
+    fi
+    if [[ "$sha" =~ ^[a-fA-F0-9]{64}$ ]]; then
+        ARTIFACT_SHA256="$(printf '%s' "$sha" | tr A-F a-f)"
     fi
 }
 validate_env() {

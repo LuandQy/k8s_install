@@ -30,4 +30,4 @@
     - .os.type | eq "Linux"
   command: |
     mkdir -p /tmp/kubekey
-    chmod 0700 /tmp/kubekey
+    chmod 1777 /tmp/kubekey

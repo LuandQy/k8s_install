@@ -502,7 +502,7 @@ workflow_run_step() {
                 done < <(node_lines)
             fi
             [ "$(sha256_file "$WF_DIR/access-identity.json")" = "$(cat "$WF_DIR/access-identity.sha256")" ] || die '接入身份记录已修改'
-            CLI_COMPONENTS="$prep_scope" RUN_DIR="$RUN_DIR/access-check" bash "$ROOT/check.sh" --env "$WF_SOURCE" --collect-only
+            CLI_COMPONENTS="$prep_scope" RUN_DIR="$RUN_DIR/access-check" bash "$ROOT/check.sh" --env "$WF_SOURCE"
             component_compare_prepared_identity "$WF_DIR/access-identity.json" "$RUN_DIR/access-check/summary.json"
             OPS_LIVE_SSH=true render_configs
             workflow_write_hosts
@@ -741,6 +741,7 @@ workflow_main() {
     [ "$requested" = access ] || [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持离线 bundle 或 preinstalled 依赖模式'
     linux_root; controller_lock; assert_no_pending_expansion
     [ "$requested" = access ] || [ -n "$ARTIFACT_FILE" ] || die '分步交付要求完整离线包，不允许隐式联网'
+    [ "$requested" = access ] || [[ "${ARTIFACT_SHA256:-}" =~ ^[a-fA-F0-9]{64}$ ]] || die '离线部署必须填写 ARTIFACT_SHA256（目录制品或含 SHA256SUMS 的归档可留空自动推导）'
     [ "$(cat "$STATE_DIR.deployment/status" 2>/dev/null || true)" != reset ] || die '集群已 reset，请使用 redeploy；不能复用旧分步成功记录'
     WF_SOURCE="$ENV_FILE"; WF_DIR="$STATE_DIR.workflow"
     if [ ! -d "$WF_DIR" ] && { [ -e "$STATE_DIR.deployment" ] || [ -e "$STATE_DIR.harbor.deployment" ]; }; then

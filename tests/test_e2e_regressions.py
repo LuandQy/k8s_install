@@ -577,6 +577,39 @@ print_delivery_summary
             self.assertIn("--noproxy '*'", text, msg=f'missing --noproxy in {rel}')
             self.assertNotIn('did not became health', text, msg=f'typo in {rel}')
 
+    def test_kubekey_staging_perms_conflict_gate_and_cli_auto_sha(self):
+        import hashlib
+        import subprocess
+
+        native_root = (ROOT / 'kk-project' / 'roles' / 'native' / 'root' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
+        self.assertIn('chmod 1777 /tmp/kubekey', native_root)
+        self.assertNotIn('chmod 0700 /tmp/kubekey', native_root)
+
+        workflow_sh = (ROOT / 'lib' / 'workflow.sh').read_text(encoding='utf-8')
+        self.assertIn('RUN_DIR="$RUN_DIR/access-check" bash "$ROOT/check.sh" --env "$WF_SOURCE"\n', workflow_sh)
+        self.assertNotIn('access-check" bash "$ROOT/check.sh" --env "$WF_SOURCE" --collect-only', workflow_sh)
+        self.assertIn('离线部署必须填写 ARTIFACT_SHA256', workflow_sh)
+
+        # CLI load_env auto-resolves blank ARTIFACT_SHA256 for directory artifacts
+        project = self._make_project('proj-auto-sha')
+        art_dir = project / 'artifact' / 'kubekey'
+        expected_sha = hashlib.sha256((art_dir / 'SHA256SUMS').read_bytes()).hexdigest()
+        env_file = Path(self.tmp) / 'auto-sha.env'
+        cfg = self._base_config(project, 'autoshademo', data_mode='native')
+        cfg['settings']['HARBOR_CA'] = ''
+        cfg['settings']['NTP_NODE'] = 'master1'
+        cfg['settings']['NFS_NODE'] = 'master1'
+        cfg['settings']['ARTIFACT_FILE'] = str(art_dir)
+        cfg['settings']['ARTIFACT_SHA256'] = ''
+        env_file.write_text(config_model.export_env(cfg), encoding='utf-8')
+        bash_bin = '/opt/homebrew/bin/bash' if Path('/opt/homebrew/bin/bash').exists() else 'bash'
+        res = subprocess.run(
+            [bash_bin, '-c', f'. "{ROOT}/lib/common.sh"; load_env "{env_file}"; printf "%s" "$ARTIFACT_SHA256"'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+        self.assertEqual(res.stdout.strip(), expected_sha)
+
 
 if __name__ == '__main__':
     unittest.main()
