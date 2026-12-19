@@ -621,7 +621,7 @@ class StorageAndKkYamlTests(TempMixin, unittest.TestCase):
         self.assertNotIn('/etc/sudoers\n', sudoers_yaml)
         self.assertNotIn('>> /etc/sudoers', sudoers_yaml)
         self.assertIn('/tmp/kubekey', sudoers_yaml)
-        self.assertIn('chmod 0700 /tmp/kubekey', sudoers_yaml)
+        self.assertIn('chmod 1777 /tmp/kubekey "$TMP_DIR"', sudoers_yaml)
 
         # Execute the sudoers.d drop-in snippet in a sandboxed root using fake visudo.
         tmp = self.make_workdir('rise-kk-')

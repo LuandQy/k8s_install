@@ -53,7 +53,7 @@
   shell: |
     for i in $(seq 1 30); do
       if nc -z localhost {{ .kubernetes.apiserver.port }} 2>/dev/null || \
-         curl -sk https://localhost:{{ .kubernetes.apiserver.port }}/healthz 2>/dev/null | grep -q "ok"; then
+         curl --noproxy '*' -sk https://localhost:{{ .kubernetes.apiserver.port }}/healthz 2>/dev/null | grep -q "ok"; then
         echo "✅ kube-apiserver is ready"
         exit 0
       fi

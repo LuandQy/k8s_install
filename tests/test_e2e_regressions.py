@@ -582,8 +582,26 @@ print_delivery_summary
         import subprocess
 
         native_root = (ROOT / 'kk-project' / 'roles' / 'native' / 'root' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
-        self.assertIn('chmod 1777 /tmp/kubekey', native_root)
+        self.assertIn('chmod 1777 /tmp/kubekey "$TMP_DIR"', native_root)
         self.assertNotIn('chmod 0700 /tmp/kubekey', native_root)
+
+        for role in ('ntp', 'nfs-server', 'nfs-client'):
+            role_yaml = (ROOT / 'kk-project' / 'roles' / 'rise' / role / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
+            self.assertIn('chmod 1777 /tmp/kubekey', role_yaml, msg=f'rise/{role} must keep /tmp/kubekey 1777')
+            self.assertNotIn('chmod 700 /etc/kubekey/rise /etc/kubekey/rise/evidence /tmp/kubekey', role_yaml)
+
+        for rel in (
+            'kk-project/roles/image-registry/push/tasks/main.yaml',
+            'kk-project/roles/precheck/image-registry/network/templates/check.sh',
+            'kk-project/roles/kubernetes/sync-etcd-config/tasks/main.yaml',
+            'kk-project/roles/kubernetes/upgrade-kubernetes/tasks/main.yaml',
+        ):
+            body = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn("--noproxy '*'", body, msg=f'missing --noproxy in {rel}')
+
+        local_preflight = (ROOT / 'lib' / 'local-preflight.py').read_text(encoding='utf-8')
+        self.assertIn("('x86_64','amd64','aarch64','arm64')", local_preflight)
+        self.assertIn("node_arch=host.get('normalized_arch','amd64')", local_preflight)
 
         workflow_sh = (ROOT / 'lib' / 'workflow.sh').read_text(encoding='utf-8')
         self.assertIn('RUN_DIR="$RUN_DIR/access-check" bash "$ROOT/check.sh" --env "$WF_SOURCE"\n', workflow_sh)

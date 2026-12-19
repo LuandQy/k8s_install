@@ -18,9 +18,9 @@
     curl_opts="-k"
     {{ end -}}
     if [ -n "$base_project" ]; then
-      resp=$(curl --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts -X GET "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects/${base_project}")
+      resp=$(curl --noproxy '*' --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts -X GET "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects/${base_project}")
       if echo "$resp" | grep -q '"code":"NOT_FOUND"'; then
-        curl --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts --fail -X POST \
+        curl --noproxy '*' --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts --fail -X POST \
           -H "Content-Type: application/json" \
           "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects" \
           -d "{ \"project_name\": \"${base_project}\", \"public\": true}"
@@ -44,9 +44,9 @@
           fi
 
           # Check if the Harbor project exists; create it if it does not
-          resp=$(curl --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts -X GET "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects/${project}")
+          resp=$(curl --noproxy '*' --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts -X GET "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects/${project}")
           if echo "$resp" | grep -q '"code":"NOT_FOUND"'; then
-            curl --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts --fail -X POST \
+            curl --noproxy '*' --silent --show-error --connect-timeout 10 --max-time 30 -u "{{ .image_registry.auth.username }}:{{ .image_registry.auth.password }}" $curl_opts --fail -X POST \
               -H "Content-Type: application/json" \
               "${scheme}://${registry_host}:${harbor_port}/api/v2.0/projects" \
               -d "{ \"project_name\": \"${project}\", \"public\": true}"

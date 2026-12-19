@@ -403,7 +403,7 @@ def assess_runtime_compatibility(audit, host, kubernetes):
 
 def write_configs(audit, host, kubernetes):
     config_ip=host.get('planned_ip') or host['suggested_ip']
-    if not config_ip or (host['os_id'],host['os_version'],host['architecture']) != ('ubuntu','24.04','x86_64'):
+    if not config_ip or (host['os_id'],host['os_version']) != ('ubuntu','24.04') or host['architecture'] not in ('x86_64','amd64','aarch64','arm64'):
         return []
     expected=''
     art_root = assets_path.artifact_dir(audit.root)
@@ -437,7 +437,8 @@ def write_configs(audit, host, kubernetes):
         config['STATE_DIR']=str(audit.root/'runtime'/'cli'/config['CLUSTER_NAME']/'state')
         config['WORK_DIR']=data_root+'/rise-deploy';config['ALLOW_ROOT_WORKDIR']='true' if mode=='native' else 'false'
         config['LOCAL_PATH']=data_root+'/local-pv';config['NFS_PATH']=data_root+'/share/nfs-data'
-        config['NODES']=f'node1|{config_ip}|{config_ip}|root|22|amd64|ubuntu-24.04-debs|control_plane,worker,registry|local|{data_root}|'+('native' if mode=='native' else 'existing')+'||'
+        node_arch=host.get('normalized_arch','amd64')
+        config['NODES']=f'node1|{config_ip}|{config_ip}|root|22|{node_arch}|ubuntu-24.04-debs|control_plane,worker,registry|local|{data_root}|'+('native' if mode=='native' else 'existing')+'||'
         p=audit.out/('all-in-one-'+mode+'.env')
         comments='# 本机只读预检生成的配置草案；执行前核对阻塞清单和阶段验收要求。\n# 不含密码；没有格式化设备配置。node1 共置 master/worker/Harbor，local 连接不需要 SSH 密钥。\n# 完全离线假设：node1 为本地时间源（不保证真实时间准确），NFS 不启用；地址固定策略待确认。\n'
         docker=host.get('docker')

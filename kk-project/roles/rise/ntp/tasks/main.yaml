@@ -1,7 +1,8 @@
 - name: Rise | Ensure script and evidence directory for NTP
   command: |
     mkdir -p /etc/kubekey/rise/scripts /etc/kubekey/rise/evidence /tmp/kubekey
-    chmod 700 /etc/kubekey/rise /etc/kubekey/rise/evidence /tmp/kubekey
+    chmod 700 /etc/kubekey/rise /etc/kubekey/rise/evidence
+    chmod 1777 /tmp/kubekey
 
 - name: Rise | Copy NTP script
   copy:

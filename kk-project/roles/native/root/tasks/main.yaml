@@ -29,5 +29,6 @@
   when:
     - .os.type | eq "Linux"
   command: |
-    mkdir -p /tmp/kubekey
-    chmod 1777 /tmp/kubekey
+    TMP_DIR="{{ .tmp_dir | default "/tmp/kubekey" }}"
+    mkdir -p /tmp/kubekey "$TMP_DIR"
+    chmod 1777 /tmp/kubekey "$TMP_DIR"

@@ -98,7 +98,7 @@ check_registry_api() {
         return 1
     fi
 
-    local curl_cmd="curl -s --max-time 10"
+    local curl_cmd="curl --noproxy '*' -s --max-time 10"
 
     if [ -n "$ca_file" ]; then
         curl_cmd="$curl_cmd --cacert $ca_file"
