@@ -1,0 +1,15 @@
+---
+- hosts:
+    - k8s_cluster
+    - image_registry
+    - etcd
+  gather_facts: true
+  roles:
+    - defaults
+
+- hosts:
+    - localhost
+  gather_facts: true
+  roles:
+    - defaults
+    - certs/init

@@ -1,0 +1,52 @@
+- name: Rise | Check existing nerdctl in verify role
+  when: .rise.install_nerdctl | default true
+  ignore_errors: true
+  command: >-
+    sh -c 'command -v nerdctl >/dev/null 2>&1 && nerdctl --version 2>/dev/null | grep -q "2\.2\.1" && [ -s /etc/nerdctl/nerdctl.toml ] && echo ok || echo need'
+  register: rise_verify_nerdctl_state
+
+- name: Rise | Copy architecture-matched nerdctl
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_verify_nerdctl_state.stdout | default "" | trim | ne "ok"
+  copy:
+    src: "{{ .rise.tools_dir }}/{{ .binary_type }}/nerdctl"
+    dest: /usr/local/bin/nerdctl
+    mode: 0755
+- name: Rise | Configure /etc/nerdctl/nerdctl.toml
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_verify_nerdctl_state.stdout | default "" | trim | ne "ok"
+  command: |
+    mkdir -p /etc/nerdctl
+    chmod 0755 /etc/nerdctl
+    tmp_conf=$(mktemp /etc/nerdctl/nerdctl.toml.XXXXXX)
+    trap 'rm -f -- "$tmp_conf"' EXIT
+    cat <<'EOF' > "$tmp_conf"
+    namespace      = "k8s.io"
+    cgroup_manager = "systemd"
+    hosts_dir      = ["/etc/containerd/certs.d", "/etc/docker/certs.d"]
+    EOF
+    chmod 0644 "$tmp_conf"
+    mv -f "$tmp_conf" /etc/nerdctl/nerdctl.toml
+    trap - EXIT
+- name: Rise | Verify CRI Harbor image pull
+  command: |
+    crictl --runtime-endpoint unix:///run/containerd/containerd.sock pull {{ .image_registry.auth.registry }}/kubernetes/pause:{{ .kubernetes.sandbox_image.tag }}
+- name: Rise | Verify nerdctl Harbor image pull
+  when: .rise.install_nerdctl | default true
+  command: |
+    set -eu
+    extra_args=""
+    {{- if or (.image_registry.auth.skip_tls_verify | default false) (.image_registry.auth.plain_http | default false) }}
+    extra_args="--insecure-registry"
+    {{- end }}
+    {{- if and (.image_registry.auth.username | default "" | empty | not) (.image_registry.auth.password | default "" | empty | not) (ne (.image_registry.auth.password | default "") "RENDER_ONLY_NO_SECRET") }}
+    tmp_dc=$(mktemp -d /tmp/rise-nerdctl-auth.XXXXXX)
+    trap 'rm -rf -- "$tmp_dc"' EXIT
+    chmod 0700 "$tmp_dc"
+    printf '%s\n%s\n%s\n' {{ .image_registry.auth.registry | splitList "/" | first | quote }} {{ .image_registry.auth.username | quote }} {{ .image_registry.auth.password | quote }} | python3 -c 'import base64,json,os,sys; h,u,pw=[x.rstrip("\n") for x in sys.stdin.read().splitlines()[:3]]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600); f=os.fdopen(fd,"w"); json.dump({"auths":{h:{"auth":base64.b64encode((u+":"+pw).encode()).decode()}}},f); f.close()' "$tmp_dc/config.json"
+    DOCKER_CONFIG="$tmp_dc" nerdctl --namespace k8s.io --hosts-dir /etc/containerd/certs.d $extra_args pull {{ .image_registry.auth.registry }}/kubernetes/pause:{{ .kubernetes.sandbox_image.tag }}
+    {{- else }}
+    nerdctl --namespace k8s.io --hosts-dir /etc/containerd/certs.d $extra_args pull {{ .image_registry.auth.registry }}/kubernetes/pause:{{ .kubernetes.sandbox_image.tag }}
+    {{- end }}

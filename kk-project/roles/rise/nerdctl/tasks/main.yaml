@@ -1,0 +1,41 @@
+- name: Rise | Check existing nerdctl version
+  when: .rise.install_nerdctl | default true
+  ignore_errors: true
+  command: >-
+    sh -c 'command -v nerdctl >/dev/null 2>&1 && nerdctl --version 2>/dev/null | grep -q "2\.2\.1" && [ -s /etc/nerdctl/nerdctl.toml ] && echo ok || echo need'
+  register: rise_nerdctl_state
+
+- name: Rise | Ensure script directory for nerdctl
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_nerdctl_state.stdout | default "" | trim | ne "ok"
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy nerdctl archive
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_nerdctl_state.stdout | default "" | trim | ne "ok"
+  copy:
+    src: "{{ .rise_nerdctl_archive }}"
+    dest: /etc/kubekey/rise/nerdctl.tar.gz
+    mode: 0600
+
+- name: Rise | Copy nerdctl install script
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_nerdctl_state.stdout | default "" | trim | ne "ok"
+  copy:
+    src: nerdctl.sh
+    dest: /etc/kubekey/rise/scripts/nerdctl.sh
+    mode: 0755
+
+- name: Rise | Install nerdctl and configure nerdctl.toml
+  when:
+    - .rise.install_nerdctl | default true
+    - .rise_nerdctl_state.stdout | default "" | trim | ne "ok"
+  command: >-
+    sh /etc/kubekey/rise/scripts/nerdctl.sh
+    /etc/kubekey/rise/nerdctl.tar.gz
+    {{ .rise_arch | quote }}

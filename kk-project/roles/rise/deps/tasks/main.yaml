@@ -1,0 +1,38 @@
+- name: Rise | Ensure script directory for deps
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Install static busybox binary
+  when: .rise_busybox_local | default "" | empty | not
+  copy:
+    src: "{{ .rise_busybox_local }}"
+    dest: /usr/local/bin/busybox
+    mode: 0755
+
+- name: Rise | Ensure busybox symlink in /usr/bin
+  when: .rise_busybox_local | default "" | empty | not
+  command: |
+    if [ ! -e /usr/bin/busybox ]; then
+      ln -sf /usr/local/bin/busybox /usr/bin/busybox
+    fi
+
+- name: Rise | Upload offline dependency media
+  when: .rise_deps_archive | default "" | empty | not
+  copy:
+    src: "{{ .rise_deps_archive }}"
+    dest: "{{ .rise_deps_remote }}"
+    mode: 0600
+
+- name: Rise | Copy deps script
+  copy:
+    src: deps.sh
+    dest: /etc/kubekey/rise/scripts/deps.sh
+    mode: 0755
+
+- name: Rise | Install node offline dependencies
+  command: >-
+    bash /etc/kubekey/rise/scripts/deps.sh
+    {{ .rise.deps_mode | quote }}
+    {{ .rise_deps_remote | default "-" | quote }}
+    {{ .rise_deps_need_nfs | default 0 }}

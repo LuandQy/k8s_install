@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Split/full release packager: app (~1 MB code only), assets (~9.2 GB cold blobs), or full.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+MODE="app"
+OUT_DIR="$(dirname -- "$ROOT")"
+NAME_PREFIX="$(basename -- "$ROOT")"
+DRY_RUN=false
+
+usage() {
+    cat <<'USAGE'
+用法: bash tools/pack-release.sh [--mode app|assets|full] [--output 输出目录] [--name 前缀] [--dry-run]
+  --mode app     仅打包精简热代码（排除 assets/、runtime/、测试缓存；默认，约 1-2 MB）
+  --mode assets  仅打包冷资产目录 assets/（含 artifact/、deps/、tools/<arch>/；约 9.2 GB）
+  --mode full    打包完整离线交付包（代码 + assets/）
+  --output 目录  归档输出目录，默认当前发布包的父目录
+  --name 前缀    归档文件名前缀，默认当前目录名（如 delivery-v4.0.10）
+  --dry-run      仅打印打包命令与排除项，不实际写 tar.gz
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --mode) MODE="${2:-}"; shift 2;;
+        --output) OUT_DIR="${2:-}"; shift 2;;
+        --name) NAME_PREFIX="${2:-}"; shift 2;;
+        --dry-run) DRY_RUN=true; shift;;
+        -h|--help) usage; exit 0;;
+        *) printf '[ERROR] 不支持的参数: %s\n' "$1" >&2; exit 2;;
+    esac
+done
+
+case "$MODE" in app|assets|full) ;; *) printf '[ERROR] --mode 必须为 app/assets/full\n' >&2; exit 2;; esac
+[ -n "$NAME_PREFIX" ] || { printf '[ERROR] --name 不能为空\n' >&2; exit 2; }
+
+PARENT_DIR="$(cd -- "$(dirname -- "$ROOT")" && pwd)"
+BASE_NAME="$(basename -- "$ROOT")"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd -- "$OUT_DIR" && pwd)"
+
+EXCLUDES=(
+    --exclude=.git
+    --exclude=.gitignore
+    --exclude=.DS_Store
+    --exclude='._*'
+    --exclude=.npp-md-preview.html
+    --exclude=__pycache__
+    --exclude='*.pyc'
+    --exclude=.test-tmp
+    --exclude="${BASE_NAME}/runtime"
+    --exclude="${BASE_NAME}/logs"
+    --exclude="${BASE_NAME}/runs"
+    --exclude="${BASE_NAME}/state"
+    --exclude="${BASE_NAME}/state.*"
+    --exclude="${BASE_NAME}/cluster-vars.env"
+)
+
+TAR_FLAGS=()
+TAR_VER="$(tar --version 2>&1 || true)"
+case "$TAR_VER" in
+    *bsdtar*)
+        TAR_FLAGS=(--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root)
+        ;;
+    *GNU*)
+        TAR_FLAGS=(--no-xattrs --owner=0 --group=0)
+        ;;
+esac
+
+case "$MODE" in
+    app)
+        TARGET="${OUT_DIR}/${NAME_PREFIX}-app.tar.gz"
+        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" --exclude="${BASE_NAME}/assets" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
+        ;;
+    assets)
+        [ -d "$ROOT/assets" ] || { printf '[ERROR] 缺少 assets 目录: %s/assets\n' "$ROOT" >&2; exit 1; }
+        TARGET="${OUT_DIR}/${NAME_PREFIX}-assets.tar.gz"
+        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" -czf "$TARGET" -C "$ROOT" assets)
+        ;;
+    full)
+        [ -d "$ROOT/assets" ] || { printf '[ERROR] 缺少 assets 目录: %s/assets\n' "$ROOT" >&2; exit 1; }
+        TARGET="${OUT_DIR}/${NAME_PREFIX}.tar.gz"
+        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
+        ;;
+esac
+
+if [ "$DRY_RUN" = true ]; then
+    printf 'MODE=%s TARGET=%s\nCMD: COPYFILE_DISABLE=1' "$MODE" "$TARGET"
+    printf ' %q' "${CMD[@]}"
+    printf '\n'
+    exit 0
+fi
+
+COPYFILE_DISABLE=1 "${CMD[@]}"
+printf '[OK] 已生成归档 (%s): %s (%s)\n' "$MODE" "$TARGET" "$(ls -lh "$TARGET" | awk '{print $5}')"

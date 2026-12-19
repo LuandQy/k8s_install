@@ -1,0 +1,21 @@
+- name: Rise | Ensure script directory for storage
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy storage script
+  copy:
+    src: storage.sh
+    dest: /etc/kubekey/rise/scripts/storage.sh
+    mode: 0755
+
+- name: Rise | Prepare node storage
+  command: >-
+    bash /etc/kubekey/rise/scripts/storage.sh
+    {{ .rise_data_mode | quote }}
+    {{ .rise_data_path | quote }}
+    {{ .rise_device | default "-" | quote }}
+    {{ .rise_storage_confirmation | default "-" | quote }}
+    {{ .image_registry.harbor.data_dir | quote }}
+    {{ .rise_effective_roles | quote }}
+    {{ .rise.min_root_free_gib | default 20 }}

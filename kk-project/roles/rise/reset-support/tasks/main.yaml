@@ -1,0 +1,19 @@
+- name: Rise | Ensure script directory for reset-support
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy reset-support script
+  copy:
+    src: reset-support.sh
+    dest: /etc/kubekey/rise/scripts/reset-support.sh
+    mode: 0755
+
+- name: Rise | Run reset-support metadata/backup/restore/verify
+  command: >-
+    bash /etc/kubekey/rise/scripts/reset-support.sh
+    {{ .rise_reset_action_effective | default .rise.reset_support_action | quote }}
+    {{ .rise_reset_backup | quote }}
+    {{ .rise.deployment_id | quote }}
+    {{ .rise_roles | quote }}
+    {{ .rise.purge_etcd | default true }}

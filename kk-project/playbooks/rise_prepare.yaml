@@ -1,0 +1,20 @@
+---
+- hosts:
+    - rise_active
+  gather_facts: true
+  roles:
+    - native/root
+
+- hosts:
+    - rise_active
+  roles:
+    - role: rise/hosts
+      when: .rise.run_hosts | default false
+    - role: rise/storage
+      when: .rise.run_storage | default false
+    - role: rise/kernel
+      when: .rise.run_kernel | default false
+    - role: rise/nerdctl
+      when:
+        - .rise.run_nerdctl | default false
+        - .rise_is_k8s | default false

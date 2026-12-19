@@ -1,0 +1,63 @@
+---
+- name: Artifact | Extract artifact archive to working directory
+  tags: ["always"]
+  when: .download.artifact_file | fileExists
+  command: |
+    set -euo pipefail
+    mkdir -p {{ .binary_dir }}
+    art={{ .download.artifact_file | quote }}
+    real=$(readlink -f "$art" 2>/dev/null || printf '%s' "$art")
+    sig=$(stat -c '%s:%Y' "$real" 2>/dev/null || stat -f '%z:%m' "$real" 2>/dev/null || printf 'none')
+    meta="{{ .binary_dir }}/.artifact-extracted.meta"
+    want="${real}|${sig}"
+    if [ -f "$meta" ] && [ -f "{{ .binary_dir }}/manifests.yaml" ] && [ "$(cat "$meta" 2>/dev/null || true)" = "$want" ]; then
+      echo "Artifact already extracted (${want}), skipping"
+    else
+      rm -f "$meta"
+      if command -v pigz >/dev/null 2>&1; then
+        pigz -dc "$art" | tar -x -C {{ .binary_dir }}
+      else
+        tar -zxf "$art" -C {{ .binary_dir }}
+      fi
+      printf '%s\n' "$want" > "$meta"
+    fi
+
+- name: Artifact | Load architecture-specific download URLs for each artifact version
+  tags: ["always"]
+  when: printf "%s/manifests.yaml" .binary_dir | fileExists
+  include_vars: "{{ .binary_dir }}/manifests.yaml"
+
+- name: Artifact | Include actual host architectures in the download list
+  tags: ["always"]
+  set_fact:
+    download:
+      arch: >-
+        {{- $archs := .download.arch -}}
+        {{- range $.hostvars }}
+          {{- if .binary_type }}
+            {{- $archs = append $archs .binary_type }}
+          {{- end }}
+        {{- end }}
+        {{- $archs | uniq | toJson }}
+
+- name: Artifact | Download required binaries and images
+  when: .download.fetch
+  block:
+    # Download core binaries
+    - include_tasks: binary.yaml
+    # Download Helm and CNI binaries
+    - include_tasks: helm.yaml
+    # Download remote images to the local images directory
+    - include_tasks: images.yaml
+    # Download iso
+    - include_tasks: iso.yaml
+    # Download tools file
+    - include_tasks: tools.yaml
+
+- name: Artifact | Set ownership of working directory to sudo user
+  tags: ["always"]
+  ignore_errors: true
+  command: |
+    if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+      chown -R "${SUDO_UID}:${SUDO_GID}" {{ .work_dir }}
+    fi

@@ -1,0 +1,28 @@
+- name: Rise | Ensure script and evidence directory for NTP
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts /etc/kubekey/rise/evidence /tmp/kubekey
+    chmod 700 /etc/kubekey/rise /etc/kubekey/rise/evidence /tmp/kubekey
+
+- name: Rise | Copy NTP script
+  copy:
+    src: ntp.sh
+    dest: /etc/kubekey/rise/scripts/ntp.sh
+    mode: 0755
+
+- name: Rise | Configure or verify NTP
+  command: >-
+    bash /etc/kubekey/rise/scripts/ntp.sh
+    {{ .rise_ntp_action_effective | default .rise.services_action | quote }}
+    {{ .rise_ntp_kind | quote }}
+    {{ .rise_ntp_sources | default "" | quote }}
+    {{ .rise.ntp_clients | quote }}
+    {{ .rise.ntp_allow_local | quote }}
+    {{ .rise.ntp_max_correction | quote }}
+    {{ .kubernetes.cluster_name | quote }}
+    > /etc/kubekey/rise/evidence/ntp.log
+
+- name: Rise | Fetch NTP evidence
+  when: .rise_ntp_fetch | default false
+  fetch:
+    src: /etc/kubekey/rise/evidence/ntp.log
+    dest: "{{ .rise.evidence_dir }}/{{ .inventory_hostname }}.ntp.log"

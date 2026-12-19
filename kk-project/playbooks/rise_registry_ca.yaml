@@ -1,0 +1,12 @@
+---
+- hosts:
+    - rise_active
+  gather_facts: true
+  roles:
+    - native/root
+
+- hosts:
+    - rise_active
+  roles:
+    - role: rise/registry-ca
+      when: .rise_is_ca_target | default false

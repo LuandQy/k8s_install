@@ -1,0 +1,12 @@
+{
+  "id": "env-check",
+  "name": "智算硬件与内核深度体检",
+  "version": "1.0.0",
+  "phase": "pre-deploy",
+  "stage_after": "deps",
+  "default_enabled": false,
+  "read_only": true,
+  "entry": "run.sh",
+  "tags": ["hardware", "gpu", "npu", "rdma"],
+  "description": "在 KubeKey 安装前调用 env_check.sh 对节点 GPU/NPU、RDMA、存储与内核参数执行只读深度检查（后续 GPU 驱动安装等扩展可按相同插件规范接入）。"
+}

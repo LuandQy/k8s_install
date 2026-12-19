@@ -1,0 +1,16 @@
+- name: Rise | Ensure script directory for reset-network
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy reset-network script
+  copy:
+    src: reset-network.sh
+    dest: /etc/kubekey/rise/scripts/reset-network.sh
+    mode: 0755
+
+- name: Rise | Run reset-network cleanup or verify
+  command: >-
+    bash /etc/kubekey/rise/scripts/reset-network.sh
+    {{ .rise_reset_net_action | default .rise.reset_network_action | quote }}
+    {{ .cni.pod_cidr | quote }}

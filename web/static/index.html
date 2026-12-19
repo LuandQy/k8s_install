@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>部署工作台 · 离线交付系统</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/workbench-logic.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div class="brand-copy">
+          <h1>部署工作台</h1>
+          <p>KubeKey · 离线交付工作台</p>
+        </div>
+      </div>
+      <nav class="workspace-tabs" aria-label="工作台视图">
+        <button id="nav-workspace-deploy" class="workspace-tab active" type="button" data-workspace="deploy" aria-pressed="true">部署向导</button>
+        <button id="nav-workspace-clusters" class="workspace-tab" type="button" data-workspace="clusters" aria-pressed="false">受管集群与运维 <span id="clusters-count-pill" class="tab-pill">0</span></button>
+      </nav>
+      <div class="header-right">
+        <span id="execution-mode" class="phase-tag">配置模式 · 检测执行能力</span>
+        <button id="open-help" class="button header-help compact" type="button">使用说明</button>
+      </div>
+    </div>
+  </header>
+
+  <section id="connection-panel" class="connection-panel" hidden>
+    <h2>无法连接工作台</h2>
+    <p id="connection-message">无法连接工作台服务，请确认服务已启动后刷新页面。</p>
+  </section>
+
+  <main id="wizard" class="wizard-shell" hidden>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <div id="workspace-deploy" class="workspace-pane">
+      <nav class="stepper" aria-label="部署步骤">
+        <button class="step-link active" type="button" data-step-target="1"><span>1</span><strong>填写配置</strong><small>场景、节点与参数</small></button>
+        <button class="step-link" type="button" data-step-target="2"><span>2</span><strong>校验与计划</strong><small>拓扑复核与阶段预览</small></button>
+        <button class="step-link" type="button" data-step-target="3"><span>3</span><strong>执行与台账</strong><small>分阶段进度与实时日志</small></button>
+      </nav>
+
+      <!-- STEP 01 -->
+      <section class="wizard-step" data-step="1">
+        <div class="step-card card step1-header-card">
+          <div class="step-title">
+            <div>
+              <span class="eyebrow">STEP 01</span>
+              <h1>填写配置</h1>
+            </div>
+            <div class="step1-header-tools">
+              <span id="master-count-status" class="status-chip neutral" role="status">Master：—</span>
+              <div class="view-toggle" role="group" aria-label="配置视图">
+                <button id="view-form" class="button quiet compact active" type="button" aria-pressed="true">表单编辑</button>
+                <button id="view-env" class="button quiet compact" type="button" aria-pressed="false">env 预览</button>
+              </div>
+              <button id="use-package-artifact" class="button secondary compact" type="button">使用随包离线目录</button>
+              <button id="import-env" class="button quiet compact" type="button">导入 .env</button>
+              <button id="export-env" class="button quiet compact" type="button">导出 .env</button>
+              <input id="import-env-file" type="file" accept=".env,text/plain" hidden>
+            </div>
+          </div>
+          <span id="env-preview-status" class="small-label env-status-line"></span>
+        </div>
+
+        <div id="config-form-view">
+          <!-- 顶部场景模板卡 -->
+          <section id="step1-scenario-bar" class="card scenario-bar" aria-label="部署场景模板">
+            <div class="scenario-bar-head">
+              <div>
+                <strong>选择交付场景预设</strong>
+                <span class="muted">先选场景确定组件范围与节点职责，再按需微调参数（切换预设将填充对应示例拓扑）</span>
+              </div>
+              <span id="step1-scope-chip" class="status-chip valid">一体化全套 · all + harbor</span>
+            </div>
+            <div class="scenario-grid">
+              <button id="preset-ha" class="scenario-card active" type="button" data-preset="ha">
+                <span class="scenario-tag">all · K8s + 单 Harbor</span>
+                <strong>高可用集群（3 节点 HA + Harbor）</strong>
+                <small>3 Master/Etcd + kube-vip + 单仓库，生产交付默认模板</small>
+              </button>
+              <button id="preset-single" class="scenario-card" type="button" data-preset="single">
+                <span class="scenario-tag">all · 1 节点 local</span>
+                <strong>单机测试（1 节点 All-in-One）</strong>
+                <small>单机 local 直连，快速验证全套 Kubernetes 与 Harbor</small>
+              </button>
+              <button id="preset-harbor" class="scenario-card" type="button" data-preset="harbor">
+                <span class="scenario-tag">harbor · 单机 / 双活 HA</span>
+                <strong>仅部署独立 Harbor（单机 / HA）</strong>
+                <small>独立单机或双活 HA Harbor（+ VIP），在下方切换仓库模式自动联动节点拓扑</small>
+              </button>
+              <button id="preset-k8s-only" class="scenario-card" type="button" data-preset="k8s-only">
+                <span class="scenario-tag">k8s · external-registry</span>
+                <strong>仅部署 K8s（对接外部仓库）</strong>
+                <small>仅安装 K8s 并复用外部 Harbor 或通用标准 OCI 镜像仓库</small>
+              </button>
+              <div id="preset-custom" class="scenario-card scenario-card-custom" data-preset="custom" hidden role="status" aria-live="polite">
+                <span id="preset-custom-tag" class="scenario-tag custom-tag">自定义组合</span>
+                <strong>自定义配置</strong>
+                <small id="preset-custom-desc">当前拓扑或参数组合不在标准预设内，已保留全部已填内容；点击左侧预设可切换模板</small>
+              </div>
+            </div>
+          </section>
+
+          <div class="substage-nav" id="step1-substage-nav" role="navigation" aria-label="STEP 01 子阶段">
+            <a href="#step1-kubekey-stage" class="substage-pill active"><strong>1A</strong> 场景与核心参数</a>
+            <span class="substage-arrow" aria-hidden="true">→</span>
+            <a href="#step1-precheck-stage" class="substage-pill"><strong>1B</strong> 节点矩阵、探测与存储</a>
+            <span class="substage-arrow" aria-hidden="true">→</span>
+            <a href="#step1-advanced-stage" class="substage-pill"><strong>1C</strong> 高级与安全参数</a>
+          </div>
+
+          <!-- 1A：全局配置与核心集群参数 -->
+          <section id="step1-kubekey-stage" class="card substage-card">
+            <div class="substage-header">
+              <div>
+                <span class="substage-tag kubekey-tag">1A · 集群范围与核心配置</span>
+                <div class="section-heading global-heading">
+                  <h2>全局配置与集群参数</h2>
+                  <span class="req-legend"><span class="req-mark">*</span> 为当前模式必填项 · 悬停或点击 <span class="help-tip-sample">?</span> 查看项说明</span>
+                </div>
+              </div>
+            </div>
+            <div id="basic-settings" class="settings-block"></div>
+          </section>
+
+          <!-- 1B：节点矩阵、在线探测、数据盘策略与前置基础设施 -->
+          <section id="step1-precheck-stage" class="card substage-card">
+            <div class="substage-header">
+              <div>
+                <span class="substage-tag">1B · 节点矩阵、实时探测与前置准备</span>
+                <div class="section-heading nodes-heading">
+                  <h2>节点矩阵</h2>
+                  <div class="node-heading-actions">
+                    <button id="probe-nodes" class="button secondary compact" type="button" disabled title="连接执行器后可实时探测节点 SSH、硬件架构与系统">探测节点连通性</button>
+                    <button id="toggle-password-visibility" class="button secondary compact" type="button" aria-pressed="false">显示密码</button>
+                    <button id="add-node" class="button secondary compact" type="button">添加节点</button>
+                  </div>
+                </div>
+              </div>
+              <p class="substage-desc">精简主行覆盖主机名、IP/连接、凭据、角色与探测/存储状态；点击「展开」调整内网 IP、SSH 参数、架构系统及存储挂盘明细。</p>
+            </div>
+
+            <div id="probe-results" class="probe-results" hidden></div>
+            <p id="master-count-error" class="validation-error" hidden role="alert"></p>
+            <p id="harbor-count-error" class="validation-error" hidden role="alert"></p>
+            <div id="nodes-list" class="nodes-list"></div>
+
+            <div id="precheck-services-settings" class="advanced-host"></div>
+            <div id="extensions-panel" class="extensions-host"></div>
+          </section>
+
+          <!-- 1C：高级参数 -->
+          <section id="step1-advanced-stage" class="card substage-card">
+            <div id="advanced-settings" class="advanced-host"></div>
+          </section>
+        </div>
+
+        <pre id="env-preview" class="env-preview" hidden tabindex="0" aria-label="当前表单生成的 env 预览"></pre>
+
+        <div class="sticky-action-bar">
+          <div id="step1-sticky-summary" class="sticky-summary">配置模式就绪</div>
+          <div class="sticky-buttons">
+            <button id="sticky-probe-nodes" class="button secondary" type="button" disabled>探测节点连通性</button>
+            <button id="next-step-2" class="button dark" type="button">下一步：校验与计划 →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 02 -->
+      <section class="wizard-step" data-step="2" hidden>
+        <div class="card step-card">
+          <div class="step-title">
+            <div>
+              <span class="eyebrow">STEP 02</span>
+              <h1>校验与计划</h1>
+            </div>
+            <div class="step2-header-actions">
+              <span id="result-status" class="status-chip neutral">尚未校验</span>
+              <button id="validate-config" class="button secondary compact" type="button">校验配置</button>
+              <button id="show-plan" class="button dark compact" type="button">生成只读计划</button>
+            </div>
+          </div>
+          <p class="muted">切换至本步会自动按当前配置生成只读执行计划（复用 CLI 校验逻辑，不连接目标节点）；调整第 1 步表单后将自动重新复核。</p>
+          <div id="results-content" class="results-content">
+            <p class="empty-state">填写第 1 步后点击“校验配置”。</p>
+          </div>
+          <div class="sticky-action-bar inline-sticky">
+            <button id="back-step-1" class="button quiet" type="button">← 返回填写</button>
+            <div class="sticky-buttons">
+              <button id="next-step-3" class="button primary" type="button">下一步：执行 →</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 03 -->
+      <section class="wizard-step" data-step="3" hidden>
+        <div class="card step-card step3-card">
+          <div class="step-title">
+            <div>
+              <span class="eyebrow">STEP 03</span>
+              <h1>执行与台账</h1>
+            </div>
+            <div class="node-heading-actions">
+              <button id="view-ledger-html" class="button secondary compact" type="button" disabled>查看 HTML 报告</button>
+              <button id="download-ledger" class="button secondary compact" type="button" disabled>下载环境台账</button>
+            </div>
+          </div>
+
+          <div id="recovery-banner" class="recovery-banner" hidden role="alert">
+            <span>检测到上次执行意外中断，已锁定新任务提交；请先核查原进程及节点后决定是否解除恢复锁。</span>
+            <button id="clear-recovery" class="button danger compact" type="button">确认解除恢复锁</button>
+          </div>
+
+          <div class="execution-control-strip">
+            <div class="execution-capability-row">
+              <p id="execution-capability" class="muted" role="status">正在检测执行器。</p>
+              <label class="inline-toggle" for="execution-debug"><input id="execution-debug" type="checkbox"> <span>开启 Debug 日志</span></label>
+              <span id="direct-status" class="small-label"></span>
+            </div>
+            <div class="execution-actions-row">
+              <button id="start-deploy-direct" class="button primary" type="button" disabled>一键全量安装（deploy.sh all）</button>
+              <div class="stage-actions" role="group" aria-label="分阶段执行">
+                <button id="stage-prepare" class="button secondary compact" type="button" data-stage="prepare" disabled>1. 前置检查与免密</button>
+                <button id="stage-harbor" class="button secondary compact" type="button" data-stage="harbor" disabled>2. 部署仓库 (Harbor)</button>
+                <button id="stage-k8s" class="button secondary compact" type="button" data-stage="k8s" disabled>3. 部署集群 (K8s)</button>
+                <button id="stop-current-job" class="button danger compact" type="button" disabled>停止当前任务</button>
+              </div>
+            </div>
+            <p class="field-help">分阶段按钮独立提交后台任务，不弹二次确认；日志对本次提交凭据做精确 <code>[REDACTED]</code> 掩码，仍请按受控运维资料保管。</p>
+          </div>
+
+          <!-- 左进度 / 右日志 双栏执行控制台 -->
+          <div class="execution-console">
+            <aside class="console-sidebar">
+              <div class="console-panel">
+                <div class="console-panel-head"><strong>最近任务</strong><span class="small-label">点击切换观察</span></div>
+                <div id="job-list" class="job-list"><p class="empty-state">尚未读取任务。</p></div>
+              </div>
+              <div class="console-panel">
+                <div class="console-panel-head"><strong>阶段状态时间线</strong><span id="timeline-scope-hint" class="small-label"></span></div>
+                <div id="workflow-stage-timeline" class="wf-timeline"><p class="empty-state">选择任务后展示阶段进展。</p></div>
+              </div>
+            </aside>
+
+            <div class="console-main">
+              <section id="job-detail" class="job-detail" hidden>
+                <div class="job-detail-header">
+                  <div>
+                    <h3 id="job-heading">任务详情</h3>
+                    <span id="job-observation" class="muted"></span>
+                  </div>
+                  <div id="stage-progress" class="stage-progress" aria-label="阶段状态">
+                    <span class="stage-badge pending" data-stage-badge="prepare">前置检查：未开始</span>
+                    <span class="stage-badge pending" data-stage-badge="harbor">Harbor：未开始</span>
+                    <span class="stage-badge pending" data-stage-badge="k8s">K8s：未开始</span>
+                  </div>
+                </div>
+                <div id="job-summary" class="job-summary-line"></div>
+                <section id="job-troubleshoot-box" class="job-troubleshoot-box" hidden aria-label="排障与恢复建议"></section>
+                <div id="job-recovery-actions" class="job-recovery-actions" hidden>
+                  <button id="resume-job" class="button secondary compact" type="button">从选定阶段重跑/续跑 (resume)</button>
+                  <label class="inline-toggle" for="resume-from-step">
+                    <span>起始阶段</span>
+                    <select id="resume-from-step"></select>
+                  </label>
+                  <label class="inline-toggle" for="resume-use-current-config"><input id="resume-use-current-config" type="checkbox" checked> <span>使用当前表单配置续跑（同步刷新参数快照）</span></label>
+                  <button id="clear-claim" class="button danger compact" type="button">清理失败占位并重来</button>
+                  <span class="small-label">CLI 接管命令：</span><code id="job-cli-cmd" class="cli-takeover-cmd"></code>
+                </div>
+                <div class="log-terminal-card">
+                  <div class="log-terminal-bar">
+                    <div class="log-filter-group" role="group" aria-label="日志筛选">
+                      <button class="log-filter-btn active" type="button" data-log-filter="all">全部日志</button>
+                      <button class="log-filter-btn" type="button" data-log-filter="issues">仅看异常与阶段</button>
+                    </div>
+                    <div class="log-terminal-tools">
+                      <label class="inline-toggle log-scroll-toggle" for="log-auto-scroll"><input id="log-auto-scroll" type="checkbox" checked> <span>自动滚底</span></label>
+                      <button id="log-copy" class="button quiet compact" type="button">复制日志</button>
+                      <button id="log-expand" class="button quiet compact" type="button" aria-pressed="false">放大日志</button>
+                    </div>
+                  </div>
+                  <div id="job-log" class="job-log" tabindex="0" role="log" aria-label="部署日志"></div>
+                </div>
+              </section>
+              <div id="job-detail-empty" class="empty-state console-empty">提交或选择左侧任务即可在此查看实时终端日志与断点续跑面板；已有集群可前往顶部「受管集群与运维」管理。</div>
+            </div>
+          </div>
+
+          <div class="wizard-actions"><button id="back-step-2" class="button quiet" type="button">← 返回校验</button></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 顶层一级视图：受管集群与运维 -->
+    <div id="workspace-clusters" class="workspace-pane" hidden>
+      <section id="managed-clusters-panel" class="card step-card managed-clusters-panel">
+        <div class="step-title">
+          <div>
+            <span class="eyebrow">OPERATIONS</span>
+            <h1>受管集群与运维</h1>
+          </div>
+          <div class="node-heading-actions">
+            <button id="clusters-view-ledger-html" class="button secondary compact" type="button" disabled>查看最新 HTML 报告</button>
+            <button id="clusters-download-ledger" class="button secondary compact" type="button" disabled>下载最新台账</button>
+            <button id="refresh-clusters" class="button primary compact" type="button" disabled>刷新受管集群状态</button>
+          </div>
+        </div>
+        <p id="clusters-status" class="muted">连接执行器后可查看已有集群、一键对接独立 Harbor 部署 K8s、执行 Worker 扩容、重置 K8s 集群 (reset) 或重新部署 K8s (redeploy)。</p>
+        <div class="lifecycle-hint"><strong>运维操作说明：</strong>已部署集群（<code>complete</code>）支持「扩容 Worker」或「重置 K8s 集群 (reset)」；<strong>reset 仅重置 Kubernetes 集群（清理 K8s 与 etcd，保留 Harbor、数据盘挂载与 PKI）</strong>，重置后自动解锁「重新部署 (redeploy)」。<strong>配置限制：重置后重新部署不可修改基础配置</strong>（节点、角色、IP、CIDR、存储与仓库模式均沿用原集群，仅可调整目标 K8s 版本与离线资源路径）；如需更改基础配置，请清理环境后重新发起全新部署。独立 Harbor 集群支持一键「对接此 Harbor 部署 K8s」。</div>
+        <div id="clusters-list" class="clusters-list"></div>
+
+        <section id="worker-expand-section" class="worker-expand-section" hidden>
+          <div class="section-heading">
+            <h3>向已部署集群扩容 Worker</h3>
+            <span id="expand-target-label" class="small-label"></span>
+          </div>
+          <div class="field-grid expand-fields">
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-name">新节点名称</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-help="将写入节点矩阵与 Kubernetes Node 名称，需与现有集群节点不重名（例如 worker2）。"></span></div>
+              <input id="expand-node-name" type="text" placeholder="worker2" autocomplete="off">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-address">SSH 连接 IPv4</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-help="控制端 SSH 登录新 Worker 的管理网络 IPv4 地址。"></span></div>
+              <input id="expand-node-address" type="text" placeholder="192.0.2.31" autocomplete="off">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-internal">内部通信 IPv4</label><span class="help-tip-placeholder" data-help="Kubelet 注册及集群东西向通信 IP；留空默认复用 SSH 连接 IPv4。"></span></div>
+              <input id="expand-node-internal" type="text" placeholder="192.0.2.31" autocomplete="off">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-user">SSH 用户</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-help="登录目标节点的系统用户（通常为 root 或具备免密 sudo 权限的运维账号）。"></span></div>
+              <input id="expand-node-user" type="text" value="root" autocomplete="off">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-port">SSH 端口</label><span class="req-mark" aria-hidden="true">*</span></div>
+              <input id="expand-node-port" type="number" value="22" min="1" max="65535">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-arch">架构</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-select-for="expand-node-arch" data-help="目标 Worker 节点的 CPU 架构，可点击下方「探测新 Worker」自动校准。"></span></div>
+              <select id="expand-node-arch"><option value="amd64">amd64</option><option value="arm64">arm64</option></select>
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-os">系统依赖包</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-select-for="expand-node-os" data-help="需与新 Worker 实际 OS 一致，可先点击下方「探测新 Worker」自动识别校准。"></span></div>
+              <select id="expand-node-os"><option value="ubuntu-24.04-debs">Ubuntu 24.04 (ubuntu-24.04-debs)</option><option value="ubuntu-22.04-debs">Ubuntu 22.04 (ubuntu-22.04-debs)</option><option value="kylin-v10SP3-2403-rpms">Kylin V10 SP3 (kylin-v10SP3-2403-rpms)</option></select>
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-data-mode">数据策略</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-select-for="expand-node-data-mode" data-help="选择容器数据落盘方式；LocalPV/NFS 仍按对应目录创建，etcd 不涉及纯 Worker 节点。"></span></div>
+              <select id="expand-node-data-mode"><option value="native">复用已有挂载/根盘（不创建组件软链接，native）</option><option value="existing">复用已有挂载/根盘（创建组件软链接至独立盘，existing）</option><option value="provision">检测并新建挂载数据盘（自动写入 /etc/fstab，provision）</option></select>
+            </div>
+            <div class="field" id="expand-node-data-holder" hidden>
+              <div class="field-label-row"><label for="expand-node-data">数据根目录</label><span class="req-mark" aria-hidden="true">*</span><span class="help-tip-placeholder" data-help="仅在 existing（软链接复用）或 provision（新建数据盘）策略下生效，例如 /data；LocalPV 仍按集群 LOCAL_PATH 创建。"></span></div>
+              <input id="expand-node-data" type="text" value="/data" autocomplete="off">
+            </div>
+            <div class="field" id="expand-node-native-note">
+              <div class="field-label-row"><label>组件落盘路径</label><span class="help-tip-placeholder" data-help="当前为原生根盘策略（native）：containerd / kubelet 直接写入系统盘 /var/lib/* 并校验根盘可用空间，无需填写独立数据目录。"></span></div>
+              <p class="native-path-note">系统根盘 <code>/var/lib/{containerd,kubelet}</code>（<code>native</code>）</p>
+            </div>
+            <div class="field" id="expand-node-device-holder" hidden>
+              <div class="field-label-row"><label for="expand-node-device">目标空盘设备（留空单空盘自动选定，多空盘必填）</label><span class="help-tip-placeholder" data-help="多块未挂载空盘时请明确指定设备路径（如 /dev/sdb）；单块空盘可留空自动识别。"></span></div>
+              <input id="expand-node-device" type="text" placeholder="/dev/sdb（多空盘时必填）" autocomplete="off">
+            </div>
+            <div class="field">
+              <div class="field-label-row"><label for="expand-node-ssh-password">节点 SSH 密码（按认证模式）</label><span class="help-tip-placeholder" data-help="原集群为 bootstrap 免密分发模式且新机尚未配免密时可填写初始密码；已配密钥可留空；password 模式必填。"></span></div>
+              <input id="expand-node-ssh-password" type="password" autocomplete="new-password" placeholder="新机免密分发可填，已免密留空">
+            </div>
+            <div class="field" id="expand-harbor-pw-holder">
+              <div class="field-label-row"><label id="expand-harbor-pw-label" for="expand-node-harbor-password">原集群 Harbor admin 密码</label><span class="help-tip-placeholder" data-help="用于扩容阶段验证集群内镜像仓库同步及写入节点拉取凭据；受管 Harbor 默认 Harbor@123456，外部仓库填对应密码。"></span></div>
+              <input id="expand-node-harbor-password" type="password" autocomplete="new-password" placeholder="默认 Harbor@123456，可修改">
+            </div>
+          </div>
+          <div id="expand-probe-result" class="inline-probe-box" hidden></div>
+          <div class="execution-actions">
+            <button id="probe-expand-worker" class="button secondary" type="button" disabled>探测新 Worker</button>
+            <button id="submit-expand-workers" class="button primary" type="button" disabled>提交 Worker 扩容</button>
+            <span id="expand-status" class="small-label"></span>
+          </div>
+        </section>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="help-dialog" aria-labelledby="help-heading">
+    <div class="dialog-heading"><h2 id="help-heading">使用说明与边界</h2><button id="close-help" class="button quiet compact" type="button">关闭</button></div>
+    <div class="help-content">
+      <h3>工作台视图与三步部署流程</h3>
+      <p>顶部可在「部署向导」与「受管集群与运维」间一键切换。第 1 步先在顶部选定场景预设（支持一体化全套、仅部署 HA Harbor 或仅部署 K8s 对接已有 Harbor），再按 <strong>1A 全局参数</strong> 与 <strong>1B 节点矩阵、探测与存储</strong> 核对参数，最后在 <strong>1C</strong> 按需微调高级安全配置；第 2 步切入即自动生成只读计划；第 3 步提供双栏阶段时间线与终端日志控制。</p>
+      <h3>数据策略与落盘防误解说明</h3>
+      <p>节点矩阵收敛为两类清晰策略：1) <strong>复用已有挂载/根盘</strong>：不勾选「组件数据软链接」（<code>native</code>）时跳过分区与挂载，校验根盘可用空间并将 <code>containerd/kubelet/docker/Harbor</code> 直接写入系统盘 <code>/var/lib/*</code>（表单自动隐藏「节点数据目录」）；勾选软链接（<code>existing</code>）后强制核验目录位于非根盘独立挂载（<code>ext4</code> 或 <code>xfs ftype=1</code>）与 <code>/etc/fstab</code>，建立 <code>/var/lib/* → &lt;数据目录&gt;/*</code> 软链接并配置 systemd <code>RequiresMountsFor</code> 联动保护。2) <strong>检测并新建挂载数据盘</strong>（<code>provision</code>）：检测空盘（单空盘可自动选定）并格式化为 GPT+ext4、原子写入 <code>/etc/fstab</code>（UUID）、核验 <code>findmnt --verify</code> 与读写探针（失败自动回滚，已挂载则幂等重入不重复格盘）。<strong>防误解红线：</strong><code>etcd</code> 数据始终保留在系统盘 <code>/var/lib/etcd</code>（不做软链接迁移）；启用 LocalPV / NFS 时仍按 <code>LOCAL_PATH</code> / <code>NFS_PATH</code> 创建对应目录。</p>
+      <h3>表单与 env 预览</h3>
+      <p>第 1 步可切换“表单编辑 / env 预览”。env 由服务端按当前表单生成，隐藏字段已剔除，不包含密码；它只用于核对，不授权执行，也不替代 CLI 加载。</p>
+      <h3>断点续跑与从指定阶段重跑</h3>
+      <p>第 3 步失败或停止后，任务详情区会依据失败阶段与日志关键字展示针对性排障与恢复指引；可在恢复栏选择「起始阶段」（默认选中失败阶段，支持从 <code>services-init</code>、<code>deps</code>、<code>harbor-install</code>、<code>k8s-install</code> 等重跑）并勾选「使用当前表单配置续跑」：调整 NFS（例如改为 <code>none</code>）或高级参数后续跑会同步刷新准备快照 <code>effective.env</code>，无需清理重来。</p>
+      <h3>默认值与仓库三种模式</h3>
+      <p>默认拓扑为 3 控制平面 HA + kube-vip + 单 Harbor，依赖默认 <code>bundle</code>。单机模板使用 local 连接。仓库支持单机受管 Harbor（<code>harbor</code>）、双节点 HA Harbor + VIP（<code>ha-harbor</code>）与仅部署 K8s 对接已有外部仓库（<code>external-registry</code>，统一覆盖外部 Harbor 与各类标准 OCI 仓库）；独立 HA Harbor 部署完成后可在「受管集群与运维」一键回填地址、CA 与只读策略发起 K8s 部署。</p>
+      <h3>密码与配置</h3>
+      <p>Harbor 管理员密码默认 <code>Harbor@123456</code>，可在勾选 Harbor 角色的矩阵行直接修改，所有 Harbor 行共享同一个页面值；节点 SSH 密码按行独立（<code>password</code> 模式必填，<code>bootstrap</code> 免密分发模式可按新机选填或留空复用已有免密）。密码只存在于当前页面内存，默认 .env 导出和配置对象不包含密码。</p>
+      <h3>随包离线目录与自动校验（含历史离线归档 SHA256）</h3>
+      <p>「随包离线目录 / 离线资源路径」指向冷资产目录中的 <code>assets/artifact/kubekey</code>（支持通过 <code>--assets-dir</code> 或 <code>RISE_ASSETS_DIR</code> 指定外部共用目录，内含全部 K8s/Harbor 离线二进制、Chart 与镜像），通常保持默认即可，也支持迁移至外部目录或复用历史 <code>.tgz</code> 归档（支持任意绝对路径与符号链接）。后端在执行校验、预览和部署前会按路径自动读取同目录 <code>.sha256</code> 或 <code>assets/artifact/SHA256SUMS</code>；若未命中摘要文件，则在执行前自动计算目录根 <code>SHA256SUMS</code> 或流式计算归档 SHA256 并交由 CLI 复核。</p>
+      <h3>执行器与 CLI 对齐</h3>
+      <p>运行 <code>bash deploy.sh web</code> 时会自动 <code>sudo</code> 提权至 <code>root</code> 并默认监听 <code>0.0.0.0:8765</code>（<code>--config-only</code> 可免 root 仅配置）。按钮和导出的 env 使用相同字段，CLI 可通过 <code>./deploy.sh cli --step resume --from-step &lt;stage&gt; --force-resume --env &lt;file&gt;</code> 接管。</p>
+    </div>
+    <div class="dialog-actions"><button id="close-help-bottom" class="button primary" type="button">知道了</button></div>
+  </dialog>
+
+  <dialog id="destructive-confirm-dialog" class="destructive-dialog" aria-labelledby="destructive-title">
+    <div class="dialog-heading">
+      <h2 id="destructive-title">高危操作二次确认</h2>
+      <button id="destructive-confirm-close" class="button quiet compact" type="button">取消</button>
+    </div>
+    <div class="destructive-body">
+      <p id="destructive-warning" class="validation-error"></p>
+      <ul id="destructive-list" class="destructive-list"></ul>
+      <div id="destructive-redeploy-fields" class="field-grid destructive-extra" hidden>
+        <div class="field"><label for="redeploy-kube-version">目标 Kubernetes 版本（留空沿用原版本）</label><select id="redeploy-kube-version"></select></div>
+        <div class="field"><label for="redeploy-artifact-file">随包离线目录或历史归档路径（留空沿用原路径）</label><input id="redeploy-artifact-file" type="text" autocomplete="off"></div>
+        <div class="field" id="redeploy-harbor-pw-holder"><label id="redeploy-harbor-pw-label" for="redeploy-harbor-password">Harbor admin 密码</label><input id="redeploy-harbor-password" type="password" autocomplete="new-password" placeholder="默认 Harbor@123456"></div>
+      </div>
+      <div id="destructive-ssh-fields" class="field-grid destructive-extra" hidden></div>
+      <div class="field destructive-confirm-box">
+        <label for="destructive-confirm-input">请输入目标集群名称 <strong id="destructive-expected-name"></strong> 以确认执行：</label>
+        <input id="destructive-confirm-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入完整集群名称">
+      </div>
+    </div>
+    <div class="dialog-actions destructive-actions">
+      <button id="destructive-confirm-cancel" class="button quiet" type="button">取消</button>
+      <button id="destructive-confirm-submit" class="button danger" type="button" disabled>确认执行</button>
+    </div>
+  </dialog>
+</body>
+</html>

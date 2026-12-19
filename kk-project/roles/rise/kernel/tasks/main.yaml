@@ -1,0 +1,13 @@
+- name: Rise | Ensure script directory for kernel
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy kernel lock script
+  copy:
+    src: kernel.sh
+    dest: /etc/kubekey/rise/scripts/kernel.sh
+    mode: 0755
+
+- name: Rise | Pin kernel packages
+  command: bash /etc/kubekey/rise/scripts/kernel.sh

@@ -1,0 +1,20 @@
+# Cold assets (9.2 GB offline artifacts, OS deps, static tools - never commit to Git)
+/assets/
+
+# Runtime artifacts, state receipts, logs, and site-specific secrets
+/runtime/
+/logs/
+/runs/
+/state/
+/state.*
+/cluster-vars.env
+
+# Release archives and local test/editor caches
+*.tar.gz
+*.tgz
+__pycache__/
+*.py[cod]
+.test-tmp/
+.DS_Store
+._*
+.npp-md-preview.html

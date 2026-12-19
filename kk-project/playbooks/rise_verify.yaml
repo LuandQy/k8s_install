@@ -1,0 +1,7 @@
+---
+- hosts:
+    - k8s_cluster
+  gather_facts: true
+  roles:
+    - defaults
+    - rise/verify

@@ -1,0 +1,33 @@
+- name: OS | Add sudo secure path
+  tags: ["always"]
+  when:
+    - .os.type | eq "Linux"
+  command: |
+    TARGET="/etc/sudoers.d/90-rise-secure-path"
+    if [ ! -d /etc/sudoers.d ]; then
+        mkdir -p /etc/sudoers.d
+        chmod 0750 /etc/sudoers.d
+    fi
+    TMP_FILE=$(mktemp /etc/sudoers.d/.90-rise-secure-path.XXXXXX)
+    cleanup() {
+        rm -f -- "$TMP_FILE"
+    }
+    trap cleanup EXIT INT TERM
+    cat <<'EOF' > "$TMP_FILE"
+    Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    EOF
+    chmod 0440 "$TMP_FILE"
+    VISUDO_BIN=$(command -v visudo 2>/dev/null || printf '/usr/sbin/visudo')
+    [ -x "$VISUDO_BIN" ] || { echo "visudo not found" >&2; exit 1; }
+    "$VISUDO_BIN" -cf "$TMP_FILE"
+    mv -f "$TMP_FILE" "$TARGET"
+    chmod 0440 "$TARGET"
+    echo "success"
+
+- name: OS | Ensure KubeKey fetch staging directory
+  tags: ["always"]
+  when:
+    - .os.type | eq "Linux"
+  command: |
+    mkdir -p /tmp/kubekey
+    chmod 0700 /tmp/kubekey

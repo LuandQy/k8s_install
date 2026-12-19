@@ -1,0 +1,23 @@
+- name: Rise | Ensure script directory for hosts
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts
+    chmod 700 /etc/kubekey/rise
+
+- name: Rise | Copy hosts script
+  copy:
+    src: hosts.sh
+    dest: /etc/kubekey/rise/scripts/hosts.sh
+    mode: 0755
+
+- name: Rise | Copy managed hosts block
+  copy:
+    src: "{{ .rise.hosts_block_file }}"
+    dest: /etc/kubekey/rise/hosts-block.txt
+    mode: 0600
+
+- name: Rise | Apply managed /etc/hosts block
+  command: |
+    set -e
+    trap 'rm -f /etc/kubekey/rise/hosts-block.txt' EXIT
+    block="$(cat /etc/kubekey/rise/hosts-block.txt)"
+    bash /etc/kubekey/rise/scripts/hosts.sh "$block"

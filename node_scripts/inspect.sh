@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Read-only node identity, conflict and storage inspection.
+set -euo pipefail
+test "$(uname -s)" = Linux || { echo '仅支持 Linux 节点' >&2; exit 1; }
+test "$(id -u)" -eq 0 || { echo '检查需要 root 或免密 sudo' >&2; exit 1; }
+for c in lsblk findmnt ip systemctl blkid wipefs; do
+    command -v "$c" >/dev/null || { echo "缺少检查命令: $c" >&2; exit 1; }
+done
+. "${OS_RELEASE_FILE:-/etc/os-release}"
+printf 'RISE_OS=%s\nRISE_OS_VERSION=%s\n' "$ID" "$VERSION_ID"
+printf 'RISE_OS_DETAIL=%s\n' "${VERSION:-}"
+printf 'RISE_ARCH=%s\nRISE_KERNEL=%s\nRISE_HOSTNAME=%s\n' "$(uname -m)" "$(uname -r)" "$(hostname)"
+printf 'RISE_CPU_CORES=%s\nRISE_MEM_KB=%s\n' "$(nproc)" "$(awk '/^MemTotal:/{print $2}' "${RISE_MEMINFO_FILE:-/proc/meminfo}")"
+printf 'RISE_IPS=%s\n' "$(ip -o -4 addr show | awk '{print $4}' | cut -d/ -f1 | xargs)"
+printf 'RISE_MACHINE_ID=%s\n' "$(cat "${RISE_MACHINE_ID_FILE:-/etc/machine-id}")"
+printf 'RISE_UUID=%s\n' "$(cat /sys/class/dmi/id/product_uuid 2>/dev/null || true)"
+comp="${6:-all}"
+roles_arg="${7:-}"
+check_k8s=1
+check_harbor=1
+if [ "$comp" = harbor ]; then check_k8s=0; fi
+if [ "$comp" = k8s ]; then check_harbor=0; fi
+if [ -n "$roles_arg" ]; then
+    case ",$roles_arg," in *,control_plane,*|*,worker,*|*,etcd,*) ;; *) check_k8s=0 ;; esac
+    case ",$roles_arg," in *,registry,*) ;; *) check_harbor=0 ;; esac
+fi
+for c in kubelet kubeadm kubectl containerd docker nerdctl; do
+    if command -v "$c" >/dev/null; then
+        printf 'RISE_BINARY=%s\n' "$c"
+        if [ "$check_k8s" = 1 ] && { [ "$c" = kubelet ] || [ "$c" = kubeadm ]; }; then printf 'RISE_CONFLICT=已有K8s二进制:%s\n' "$c"; fi
+    fi
+done
+for s in kubelet containerd docker etcd harbor; do
+    if [ "$s" = kubelet ] || [ "$s" = etcd ]; then [ "$check_k8s" = 1 ] || continue; fi
+    if [ "$s" = docker ] || [ "$s" = harbor ]; then [ "$check_harbor" = 1 ] || continue; fi
+    if systemctl is-active --quiet "$s"; then printf 'RISE_CONFLICT=运行中的服务:%s\n' "$s"; fi
+done
+if [ "$check_k8s" = 1 ]; then
+    for d in /etc/kubernetes /var/lib/etcd /etc/cni/net.d; do
+        if [ -d "$d" ] && [ -n "$(ls -A "$d")" ]; then printf 'RISE_CONFLICT=已有配置或数据:%s\n' "$d"; fi
+    done
+    _detect_ipt_backend() {
+        local cmd="$1" out=""
+        if command -v "$cmd" >/dev/null 2>&1; then
+            out=$("$cmd" -V 2>/dev/null || true)
+            case "$out" in
+                *"(nf_tables)"*) printf 'nf_tables\n' ;;
+                *"(legacy)"*) printf 'legacy\n' ;;
+            esac
+        fi
+    }
+    _has_k8s_chains() {
+        local save_cmd="$1"
+        command -v "$save_cmd" >/dev/null 2>&1 || return 1
+        ("$save_cmd" 2>/dev/null || true) | grep -qE '^:(KUBE-|cali-|DOCKER)'
+    }
+    ipt_backend="$(_detect_ipt_backend iptables)"
+    ip6t_backend="$(_detect_ipt_backend ip6tables)"
+    printf 'RISE_IPTABLES_BACKEND=%s\n' "${ipt_backend:-unknown}"
+    printf 'RISE_IP6TABLES_BACKEND=%s\n' "${ip6t_backend:-unknown}"
+    if [ -n "$ipt_backend" ] && [ -n "$ip6t_backend" ] && [ "$ipt_backend" != "$ip6t_backend" ]; then
+        printf 'RISE_CONFLICT=iptables后端不一致:iptables=%s,ip6tables=%s(请用update-alternatives统一后端)\n' "$ipt_backend" "$ip6t_backend"
+    elif [ "$ipt_backend" = nf_tables ]; then
+        if _has_k8s_chains iptables-legacy-save || _has_k8s_chains ip6tables-legacy-save; then
+            printf 'RISE_CONFLICT=iptables双表残留:当前使用nf_tables但iptables-legacy存在历史K8s/Calico/Docker链(请先清理legacy规则)\n'
+        fi
+    elif [ "$ipt_backend" = legacy ]; then
+        if _has_k8s_chains iptables-nft-save || _has_k8s_chains ip6tables-nft-save; then
+            printf 'RISE_CONFLICT=iptables双表残留:当前使用legacy但iptables-nft存在历史K8s/Calico/Docker链(请先清理nft规则)\n'
+        fi
+    fi
+fi
+if command -v ss >/dev/null; then
+    ss_proc() {
+        ss -H -lntp 2>/dev/null | awk -v port="$1" '
+            $4 ~ (":" port "$") {
+                if (match($0, /users:\(\("[^"]+"/)) {
+                    print substr($0, RSTART + 9, RLENGTH - 10)
+                    exit
+                }
+            }'
+    }
+    if [ "$check_k8s" = 1 ]; then
+        for p in 2379 2380 6443 "${3:-8443}" 10250 10257 10259; do
+            if ss -H -lnt | awk '{print $4}' | grep -qE ":${p}$"; then
+                proc="$(ss_proc "$p" || true)"
+                if [ -n "$proc" ]; then
+                    printf 'RISE_CONFLICT=端口占用:%s(%s)\n' "$p" "$proc"
+                else
+                    printf 'RISE_CONFLICT=端口占用:%s\n' "$p"
+                fi
+            fi
+        done
+    fi
+    if [ "${1:-0}" != 0 ] && [ "$check_harbor" = 1 ] && ss -H -lnt | awk '{print $4}' | grep -qE ":${1}$"; then
+        proc="$(ss_proc "${1}" || true)"
+        if [ -n "$proc" ]; then
+            printf 'RISE_CONFLICT=仓库端口占用:%s(%s)\n' "$1" "$proc"
+        else
+            printf 'RISE_CONFLICT=仓库端口占用:%s\n' "$1"
+        fi
+    fi
+else
+    echo 'RISE_CONFLICT=无法检查端口:缺少ss'
+fi
+if [ "${2:-0}" = 1 ]; then
+    shopt -s nullglob
+    for file in /etc/exports /etc/exports.d/*.exports; do
+        [ -f "$file" ] || continue
+        if [ "$file" = "/etc/exports.d/rise-${5:-}.exports" ] && grep -qxF "# rise-managed:${5:-}" "$file"; then continue; fi
+        if awk -v path="${4:-}" '$0 !~ /^[[:space:]]*#/ && $1==path {found=1} END {exit !found}' "$file"; then
+            echo 'RISE_CONFLICT=目标NFS路径已有非受管导出配置，请改为 existing'
+        fi
+    done
+fi
+echo 'RISE_ROUTES_BEGIN'
+ip -j -4 route show
+echo 'RISE_ROUTES_END'
+echo 'RISE_LINKS_BEGIN'
+ip -j link show
+echo 'RISE_LINKS_END'
+echo 'RISE_MOUNTS_BEGIN'
+findmnt -J -o TARGET,SOURCE,FSTYPE,OPTIONS,SIZE,AVAIL
+echo 'RISE_MOUNTS_END'
+echo 'RISE_BLOCKS_BEGIN'
+lsblk -b -J -p -o NAME,TYPE,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINT,RO,PKNAME
+echo 'RISE_BLOCKS_END'

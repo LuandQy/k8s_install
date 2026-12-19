@@ -1,0 +1,18 @@
+- name: Rise | Ensure Harbor CA trust directories exist
+  when: .rise.ca_src | default "" | fileExists
+  command: |
+    install -d -m 0755 "/etc/containerd/certs.d/{{ .rise.harbor_domain }}" "/etc/docker/certs.d/{{ .rise.harbor_domain }}"
+
+- name: Rise | Sync managed Harbor CA to containerd
+  when: .rise.ca_src | default "" | fileExists
+  copy:
+    src: "{{ .rise.ca_src }}"
+    dest: "/etc/containerd/certs.d/{{ .rise.harbor_domain }}/ca.crt"
+    mode: 0644
+
+- name: Rise | Sync managed Harbor CA to docker
+  when: .rise.ca_src | default "" | fileExists
+  copy:
+    src: "{{ .rise.ca_src }}"
+    dest: "/etc/docker/certs.d/{{ .rise.harbor_domain }}/ca.crt"
+    mode: 0644

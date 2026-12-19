@@ -1,0 +1,40 @@
+---
+- name: NFS | Generate NFS server export configuration
+  template:
+    src: exports
+    dest: /etc/exports
+
+- name: NFS | Ensure NFS share directories exist with correct permissions
+  loop: "{{ .nfs.share_dir | toJson }}"
+  command: |
+    umask 022
+    if [ ! -e {{ .item }} ]; then
+      mkdir -p {{ .item }}
+      {{- if .os.release.ID_LIKE | eq "debian" }}
+      chown nobody:nogroup {{ .item }}
+      {{- else }}
+      chown nobody:nobody {{ .item }}
+      {{- end }}
+    fi
+    chmod 0777 {{ .item }}
+    for sub in nfs-data tensorboard-logs models aicp-init volcano-data; do
+      target="{{ .item }}/$sub"
+      if [ ! -e "$target" ]; then
+        mkdir -p "$target"
+        {{- if .os.release.ID_LIKE | eq "debian" }}
+        chown nobody:nogroup "$target"
+        {{- else }}
+        chown nobody:nobody "$target"
+        {{- end }}
+      fi
+      chmod 0777 "$target"
+    done
+
+- name: NFS | Export share directories and start NFS server service
+  command: |
+    exportfs -a
+    {{- if .os.release.ID_LIKE | eq "debian" }}
+    systemctl enable nfs-kernel-server && systemctl restart nfs-kernel-server 
+    {{- else if .os.release.ID_LIKE | unquote | eq "rhel fedora"}}
+    systemctl enable nfs-server.service && systemctl restart nfs-server.service
+    {{- end }}

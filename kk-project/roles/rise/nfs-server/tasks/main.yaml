@@ -1,0 +1,27 @@
+- name: Rise | Ensure script and evidence directory for NFS server
+  command: |
+    mkdir -p /etc/kubekey/rise/scripts /etc/kubekey/rise/evidence /tmp/kubekey
+    chmod 700 /etc/kubekey/rise /etc/kubekey/rise/evidence /tmp/kubekey
+
+- name: Rise | Copy NFS server script
+  copy:
+    src: nfs-server.sh
+    dest: /etc/kubekey/rise/scripts/nfs-server.sh
+    mode: 0755
+
+- name: Rise | Configure or verify NFS server
+  command: >-
+    bash /etc/kubekey/rise/scripts/nfs-server.sh
+    {{ .rise.nfs_path | quote }}
+    {{ .rise.nfs_clients | quote }}
+    {{ .kubernetes.cluster_name | quote }}
+    {{ .rise.nfs_anon_uid | quote }}
+    {{ .rise.nfs_anon_gid | quote }}
+    {{ .rise.services_action | quote }}
+    {{ .rise.nfs_subdirs | default "" | quote }}
+    > /etc/kubekey/rise/evidence/nfs-server.log
+
+- name: Rise | Fetch NFS server log
+  fetch:
+    src: /etc/kubekey/rise/evidence/nfs-server.log
+    dest: "{{ .rise.evidence_dir }}/{{ .inventory_hostname }}.nfs-server.log"

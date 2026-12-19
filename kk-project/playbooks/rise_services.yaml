@@ -1,0 +1,51 @@
+---
+- hosts:
+    - rise_active
+  gather_facts: true
+  roles:
+    - native/root
+
+- hosts:
+    - rise_active
+  pre_tasks:
+    - name: Rise | Mark NTP server apply phase
+      when:
+        - .rise.services_action | eq "apply"
+        - .rise.ntp_mode | eq "node"
+        - .inventory_hostname | eq .rise.ntp_node
+      set_fact:
+        rise_ntp_action_effective: apply
+        rise_ntp_fetch: false
+  roles:
+    - role: rise/ntp
+      when:
+        - .rise.services_action | eq "apply"
+        - .rise.ntp_mode | eq "node"
+        - .inventory_hostname | eq .rise.ntp_node
+
+- hosts:
+    - rise_active
+  roles:
+    - role: rise/nfs-server
+      when:
+        - .rise.nfs_mode | eq "new"
+        - .rise.components | ne "harbor"
+        - .inventory_hostname | eq .rise.nfs_node
+
+- hosts:
+    - rise_active
+  pre_tasks:
+    - name: Rise | Mark NTP cluster sync and evidence fetch
+      set_fact:
+        rise_ntp_action_effective: "{{ .rise.services_action }}"
+        rise_ntp_fetch: true
+  roles:
+    - role: rise/ntp
+
+- hosts:
+    - rise_active
+  roles:
+    - role: rise/nfs-client
+      when:
+        - .rise.nfs_mode | ne "none"
+        - .rise_is_k8s | default false
