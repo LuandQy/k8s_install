@@ -129,29 +129,3 @@ resume_capture_exit() {
     if [ "$(cat "$RECEIPT/status")" != complete ]; then printf 'interrupted\n' > "$RECEIPT/status"; fi
     exit "$result"
 }
-# Legacy import is intentionally limited to the diagnosed CA-path failure.
-resume_import_legacy() {
-    local original="$1"
-    [ ! -e "$RECEIPT" ] || die '已有部署记录，不能导入历史运行'
-    original=$(cd "$original" && pwd)
-    [ "$original" != "$RUN_DIR" ] || die '不能导入当前运行'
-    for f in config.yaml inventory.yaml check/summary.json kubekey.log; do [ -s "$original/$f" ] || die "历史记录不完整: $f"; done
-    jq -e 'length>0 and all(.[]; .conflicts==[])' "$original/check/summary.json" >/dev/null || die '历史运行没有干净环境基线'
-    grep -Fq 'Harbor | Synchronize self signed ca cert to remote host' "$original/kubekey.log" || die '不支持自动导入该历史失败'
-    grep -Fq "stat $WORK_DIR/pki/root.crt: no such file or directory" "$original/kubekey.log" || die '历史失败类型不匹配'
-    resume_normalize "$original/config.yaml" "$original" > "$RUN_DIR/legacy-config.json"
-    resume_normalize "$RUN_DIR/config.yaml" "$RUN_DIR" > "$RUN_DIR/resume-config.json"
-    cmp -s "$RUN_DIR/legacy-config.json" "$RUN_DIR/resume-config.json" || die '历史配置与当前配置不一致'
-    cmp -s "$original/inventory.yaml" "$RUN_DIR/inventory.yaml" || die '历史主机清单与当前不一致'
-    [ -s "$ROOT/kubekey/pki/root.crt" ] || die '原始 PKI 不存在，禁止导入'
-    for f in "$ROOT/kubekey/pki/"*; do [ ! -f "$f" ] || cmp -s "$f" "$WORK_DIR/pki/$(basename "$f")" || die '保留证书与原始 PKI 不一致'; done
-    openssl verify -CAfile "$WORK_DIR/pki/root.crt" "$WORK_DIR/pki/image_registry.crt" >/dev/null
-    # Identity and conflict validation happens before creating node ownership markers.
-    RECEIPT="${STATE_DIR}.deployment"
-    resume_save_receipt "$original/check/summary.json"
-    if ! (resume_check_report); then rm -rf "$RECEIPT"; die '历史节点核验失败，未创建节点标记'; fi
-    resume_pki > "$RECEIPT/pki.sha256"
-    cp "$original/kubekey.log" "$RECEIPT/legacy-kubekey.log"
-    resume_marker create
-    log "已核验并导入历史部署: $original"
-}

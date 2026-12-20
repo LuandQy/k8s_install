@@ -360,12 +360,6 @@ node_upload() {
 kk_ssh_preflight() {
     return 0
 }
-prompt() {
-    [ "$NONINTERACTIVE" != true ] || die '无人值守模式不能代替磁盘选择或格式化确认，请使用已挂载的数据目录'
-    [ -r /dev/tty ] && [ -w /dev/tty ] || die '该步骤需要交互终端'
-    printf '%s' "$1" > /dev/tty
-    IFS= read -r REPLY < /dev/tty || die '输入取消'
-}
 sha256_file() { if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 file_mode() { if stat -L -c '%a' "$1" >/dev/null 2>&1; then stat -L -c '%a' "$1"; else stat -L -f '%Lp' "$1"; fi; }
 check_work_disk() {

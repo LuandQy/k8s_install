@@ -49,9 +49,9 @@ if [ "${1:-}" = add-workers ]; then shift; exec bash "$(cd "$(dirname "$0")" && 
 usage() {
     cat <<'USAGE'
 用法: bash deploy.sh [操作] [--env 文件] [--output 新目录] [--assets-dir 资产目录]
-推荐交互入口：bash deploy.sh web --port 8765（默认监听 0.0.0.0:8765，覆盖首装、磁盘 format/auto、断点续跑、Worker 扩容、reset 与 redeploy）。
-CLI 定位为纯非交互自动化入口，须通过 --env 指定配置文件；无参数时仅打印本说明。
-cli [--step <阶段>] --env 文件：显式非交互 CLI 入口；--auto-default 使用已有配置执行；--step <阶段> 从指定阶段执行或续跑。
+主操作界面（推荐）：bash deploy.sh web --port 8765（默认监听 0.0.0.0:8765，覆盖首装、磁盘 provision/format、断点续跑、Worker 扩容、reset 与 redeploy）。
+CLI 定位为无头环境、自动化脚本与应急恢复的纯非交互引擎，须通过 --env 指定配置文件；无参数时仅打印本说明。
+cli [--step <阶段>] --env 文件：显式非交互 CLI 入口；--step <阶段> 从指定阶段执行或续跑。
 artifact-sha256 --file /绝对路径：本地流式摘要（与 Web 工作台按钮对齐），不连接节点。
 web [--host 0.0.0.0] [--port 8765] [--assets-dir 资产目录] [--config-only]：启动本机 Web（非 --config-only 时自动提权支持直接部署；传 --host 127.0.0.1 仅限本机，--config-only 仅配置）。
 config-check --env 文件 [--json]：仅校验可信 Bash env，输出公开参数，不写状态、不连接节点。
@@ -60,7 +60,7 @@ plan --env 文件 [--json]：schema_version=1 静态计划；不是执行授权�
 --components all|harbor|k8s：整套部署、仅仓库、复用仓库安装 K8s。
 --skip-image-import：Harbor 不导入镜像；K8s 安装始终只读仓库。
 --allow-format --confirm-cluster <集群名>：显式授权在非交互 CLI 中执行 format/auto 磁盘格式化（须同时匹配集群名）。
--y, --yes, --non-interactive：兼容非交互标志（CLI 始终为非交互执行）；无阶段且传 -y/--auto-default 时执行 all。
+-y, --yes, --non-interactive：兼容非交互标志（CLI 始终为非交互执行）；无阶段且传该标志时执行 all。
 preflight --output 新目录：本机只读检测及离线 APT 模拟；生成配置草案、计划和阻塞清单，不安装。
 阶段: preflight status plan render check access prepare deps services-init services-verify harbor-install harbor-projects images-import images-verify k8s-install node-images-verify cluster-verify ledger install resume verify all
 access：全节点 SSH/sudo 接入；支持 bootstrap/key/password（密码须通过对应环境变量提供），不修改 sshd。
@@ -80,12 +80,10 @@ status [--state-dir 路径]：只读查看本地记录，不加载配置或连�
 默认禁止未授权磁盘格式化；非交互 format/auto 必须同时传入 --allow-format 与 --confirm-cluster <集群名>。
 USAGE
 }
-legacy_run=
 NONINTERACTIVE=true
 export NONINTERACTIVE
 stage=help
 step_option=''
-auto_default=false
 RISE_ALLOW_FORMAT="${RISE_ALLOW_FORMAT:-false}"
 RISE_CONFIRM_CLUSTER="${RISE_CONFIRM_CLUSTER:-}"
 if [ "$#" -gt 0 ] && [[ "$1" != -* ]]; then stage="$1"; shift; fi
@@ -94,7 +92,7 @@ explicit_env=false
 output_json=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --state-dir|--components|--from-run|--from-step|--env|--output|--log-level|--step|--confirm-cluster|--assets-dir)
+        --state-dir|--components|--from-step|--env|--output|--log-level|--step|--confirm-cluster|--assets-dir)
             [ "$#" -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 需要参数值";;
     esac
     case "$1" in
@@ -103,10 +101,8 @@ while [ "$#" -gt 0 ]; do
     --components) CLI_COMPONENTS="$2"; export CLI_COMPONENTS; shift 2;;
     --skip-image-import) CLI_IMPORT_IMAGES=false; export CLI_IMPORT_IMAGES; shift;;
     --skip-post-verify) SKIP_POST_VERIFY=true; export SKIP_POST_VERIFY; shift;;
-    --from-run) legacy_run="$2"; shift 2;;
     --from-step) WF_FROM_STEP="$2"; export WF_FROM_STEP; shift 2;;
     --step) step_option="$2"; shift 2;;
-    --auto-default) auto_default=true; cli_noninteractive=true; shift;;
     --env) env_file="$2"; explicit_env=true;shift 2;; --output) RUN_DIR="$2";shift 2;;
     --non-interactive|-y|--yes) cli_noninteractive=true; [ "$stage" != help ] || stage=all; shift;;
     --allow-format) RISE_ALLOW_FORMAT=true; shift;;
@@ -123,13 +119,9 @@ esac; done
 export RISE_ALLOW_FORMAT RISE_CONFIRM_CLUSTER
 case "$RISE_LOG_LEVEL" in quiet|info|debug) ;; *) die 'RISE_LOG_LEVEL 必须为 quiet/info/debug';; esac
 if [ -n "$step_option" ]; then stage="$step_option"; fi
-if [ "$auto_default" = true ]; then
-    cli_noninteractive=true
-    [ "$stage" != help ] || stage=all
-fi
 if [ "$stage" = help ]; then
     if [ "$CLI_MODE" = true ]; then
-        printf '[INFO] CLI 为纯非交互入口；请传入 --step <阶段> --env <配置文件> 或 --auto-default --env <配置文件>，交互配置请运行 bash deploy.sh web\n' >&2
+        printf '[INFO] CLI 为纯非交互入口；请传入 --step <阶段> --env <配置文件>，交互配置请运行 bash deploy.sh web\n' >&2
     fi
     usage
     exit 0
@@ -141,7 +133,6 @@ log_debug_apply_trace
 [ "$output_json" = false ] || [[ "$stage" = plan || "$stage" = config-check ]] || die '--json 仅支持 plan/config-check，不会执行安装'
 if [ "$stage" = status ]; then deployment_status "$env_file"; exit 0; fi
 if [ "$stage" = plan ] || [ "$stage" = config-check ]; then
-    [ -z "$legacy_run" ] || die '--from-run 仅用于 resume'
     load_env "$env_file"
     [ "$COMPONENTS" != all ] || [ "$IMPORT_IMAGES" = true ] || die '整套安装不能跳过镜像导入'
     if [ "$stage" = config-check ]; then
@@ -206,12 +197,10 @@ configure_master_completions() {
 if [ "${DELIVERY_STEP:-false}" != true ]; then
     case "$stage" in
         access|init|prepare|deps|services-init|services-verify|node-images-verify|cluster-verify|harbor|harbor-install|harbor-projects|images-import|images-verify|k8s|k8s-install|all|install)
-            [ -z "$legacy_run" ] || die '--from-run 仅用于旧版 resume'
             load_env "$env_file"; workflow_main "$stage"; exit;;
         resume)
             load_env "$env_file"
             if [ -d "$STATE_DIR.workflow" ]; then
-                [ -z "$legacy_run" ] || die '新分步记录不能导入旧版运行目录'
                 workflow_main resume; exit
             fi;;
     esac
@@ -277,9 +266,8 @@ if [ "$stage" = redeploy-run ]; then
     redeploy_check_reset
     redeploy_check_foundation
 elif [ "$stage" = resume ]; then
-    [ -d "$RECEIPT" ] || [ -n "$legacy_run" ] || die '没有部署记录；旧版失败需指定 --from-run 原运行目录'
+    [ -d "$RECEIPT" ] || die '没有部署记录，无法执行 resume'
 else
-    [ -z "$legacy_run" ] || die '--from-run 仅用于 resume'
     if [ "$stage" = install ] || [ "$stage" = all ]; then
         [ ! -e "$RECEIPT" ] || die '已有未完成部署记录，请使用 ./deploy.sh resume'
     fi
@@ -324,7 +312,6 @@ if [ "$stage" = deps ] || [ "$stage" = install ] || [ "$stage" = resume ] || [ "
     if [ "$stage" = resume ] || [ "$stage" = redeploy-run ]; then
         stage_tools
         LIVE_RENDER=true render_configs
-        if [ -n "$legacy_run" ]; then resume_import_legacy "$legacy_run"; legacy_run=; fi
         if [ "$stage" = redeploy-run ]; then
             redeploy_check_plan; redeploy_check_report
         else
@@ -373,7 +360,6 @@ progress_step 3/5 '核验准备结果与 Harbor'
 # Registry preflight ran before dependency/node mutations.
 if { [ "$COMPONENTS" = k8s ] || [ "$REUSE_HARBOR" = true ] || [ "$stage" = redeploy-run ]; } && [ -s "$RUN_DIR/preflight-settings.json" ]; then cp "$RUN_DIR/preflight-settings.json" "$RUN_DIR/harbor-settings.json"; fi
 if [ "$stage" = resume ] || [ "$stage" = redeploy-run ]; then
-    if [ -n "$legacy_run" ]; then resume_import_legacy "$legacy_run"; fi
     if [ "$stage" = redeploy-run ]; then
         redeploy_check_plan; redeploy_check_report
         redeploy_new_receipt

@@ -1,6 +1,6 @@
 # KubeKey v4.0.10 离线交付与全生命周期管理
 
-本交付包用于完全离线场景下的 Kubernetes 与 Harbor 全生命周期交付，统一提供 **Web 工作台（`bash deploy.sh web`）** 与 **非交互 CLI（`sudo ./deploy.sh cli --step <阶段> --env <配置文件>`）** 两个入口。两个入口共用同一套配置模型、[工作流状态机](lib/workflow.sh)、`STATE_DIR` 阶段回执与 [环境台账生成器](lib/ledger.py)。
+本交付包用于完全离线场景下的 Kubernetes 与 Harbor 全生命周期交付，以 **Web 工作台（`bash deploy.sh web`）** 作为唯一交互式主操作界面，同时保留 **非交互 CLI（`sudo ./deploy.sh cli --step <阶段> --env <配置文件>`）** 作为底层执行引擎，供无头环境、自动化脚本与应急恢复使用。二者共用同一套配置模型、[工作流状态机](lib/workflow.sh)、`STATE_DIR` 阶段回执与 [环境台账生成器](lib/ledger.py)。
 
 先区分现场环境：没有既有集群、容器运行时数据与部署回执的新环境按首装流程执行；已有集群或数据的环境按第 7 节已有集群运维流程执行。容器停止、状态目录无权读取或界面暂无记录，均不能作为空环境证明。
 
@@ -243,7 +243,7 @@ sudo ./deploy-native.sh install <inventory.yaml> <config.yaml>
 
 ## 7. 已有集群运维与故障处理
 
-维护动作必须基于原部署目录、原配置 `.env`、机器身份与 `runtime/`（含 `runs/` 证据及 `state` 回执；兼容历史 `logs/`、`state/`）执行，不可用全新目录直接覆盖续跑。
+日常运维建议优先在 Web 工作台「受管集群与运维」面板执行（已完整覆盖断点续跑、Worker 扩容、`reset` / `reset --all` 与 `redeploy`；其中 Web 执行 `reset --all` 成功后会自动释放该集群的节点占用记录）。以下 CLI 命令适用于无头环境、自动化脚本与应急恢复，均须基于原配置 `.env`、机器身份与 `runtime/`（含 `runs/` 证据及 `state` 回执；兼容历史 `logs/`、`state/`）执行，不可用全新目录直接覆盖续跑。
 
 ```bash
 CONFIG=/srv/rise-config/site.env
@@ -260,11 +260,15 @@ sudo bash deploy.sh cli --step resume --env "$CONFIG"
 # 示例：将配置中 NFS_MODE 改为 none 后，从 services-init 阶段重新执行并同步最新快照：
 sudo bash deploy.sh cli --step resume --from-step services-init --force-resume --env "$CONFIG"
 
-# 4. 保留 Harbor/PV/制品/PKI，按 4 阶段（rise_reset.yaml）重置 Kubernetes 与 etcd
+# 4. 重置集群（由 rise_reset.yaml 执行）：
+# 4a. 保留 Harbor/PV/制品/PKI，仅重置 Kubernetes 与 etcd（用于后续 redeploy）
 sudo bash deploy.sh reset --env "$CONFIG" --preview
 sudo bash deploy.sh reset --env "$CONFIG" --confirm-reset "RESET-AND-PURGE-ETCD:<集群名>"
+# 4b. 彻底清理整个交付环境（连同 Harbor 与制品/状态一并清空；亦支持独立 Harbor 或已处于 reset 状态的集群）
+sudo bash deploy.sh reset --all --env "$CONFIG" --preview
+sudo bash deploy.sh reset --all --env "$CONFIG" --confirm-reset "RESET-ALL:<集群名>"
 
-# 5. 在 reset 状态后基于新版本或新制品重建集群（需先完成 reset）
+# 5. 在 reset 状态后基于新版本或新制品重建集群（需先完成 4a 的 reset）
 sudo bash deploy.sh redeploy --env "$CONFIG" --preview
 sudo bash deploy.sh redeploy --env "$CONFIG" --confirm-redeploy "<集群名>"
 
@@ -350,7 +354,7 @@ bash tools/pack-release.sh --mode app
 | `bash tools/kk-fetch.sh --version v4.0.10 --apply` | 在联网机下载并安装官方 `kk` 二进制到 `assets/tools/<arch>/kk`。 |
 | `bash tools/fetch-static-tools.sh` | 在联网机从 Debian 镜像提取并校验纯静态双架构 `busybox`（`amd64`/`arm64`）到 `assets/tools/<arch>/busybox`。 |
 | `sudo bash package.sh` | 在联网 Linux 制包机根据 [package-config.yaml](package-config.yaml) 导出并生成新的目录化 `assets/artifact/kubekey/`（离线接收环境不要运行；传入 `KEEP_ARTIFACT_TGZ=true` 可保留兼容 `.tgz`）。 |
-| `python3 -m unittest discover -s tests -p "test_*.py"` | 在 Linux 控制端运行完整回归测试（含状态机、Web 契约、配置模型、资产路径解析、目录化制品仓库、并行 DAG、`assets/deps` 与文档一致性检查）。 |
+| `bash tools/verify-dev.sh` | 一键运行本地研发校验（含 Shell/Python 语法检查、静态卫生/Web-CLI 对齐守卫与全部 `tests/test_*.py` 回归测试）。 |
 
 ---
 
