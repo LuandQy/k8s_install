@@ -220,6 +220,75 @@ class StateMachineContractTests(unittest.TestCase):
         self.assertIn('FORCE_RESUME', workflow)
         self.assertIn('含 K8s 的部署流程', config_sh)
 
+    def test_state_store_flock_admission_and_cli(self):
+        sys.path.insert(0, str(ROOT / 'lib'))
+        import state_store
+        import json as _json
+
+        with tempfile.TemporaryDirectory(prefix='rise-state-store-') as td:
+            state_dir = Path(td) / 'demo' / 'state'
+
+            # 1) Fresh cluster admission passes
+            adm = state_store.check_submit_admission(state_dir, 'prepare', 'sha1')
+            self.assertEqual(adm, {'is_continuation': False, 'reset_access_wf': False})
+
+            # 2) ClusterLock prevents concurrent process/holder acquisition
+            with state_store.ClusterLock(state_dir):
+                self.assertTrue(state_store.is_cluster_locked(state_dir))
+                with self.assertRaises(state_store.StateError) as busy:
+                    state_store.check_submit_admission(state_dir, 'prepare', 'sha1')
+                self.assertEqual(busy.exception.code, 'job_busy')
+                with self.assertRaises(state_store.StateError) as busy_clear:
+                    state_store.clear_abandoned_state(state_dir)
+                self.assertEqual(busy_clear.exception.code, 'job_busy')
+            self.assertFalse(state_store.is_cluster_locked(state_dir))
+
+            # 3) Zero-mutation access failure allows in-place retry with changed config
+            state_store.record_op_start(state_dir, 'demo', 'prepare', 'job-1', 'sha1', 'prepare')
+            state_store.record_op_finish(state_dir, 'job-1', 'failed', 'prepare', 'sha1', 'demo')
+            adm_retry = state_store.check_submit_admission(state_dir, 'prepare', 'sha2')
+            self.assertEqual(adm_retry, {'is_continuation': True, 'reset_access_wf': True})
+
+            # 4) Staged continuation enforces config_sha256 match and blocks post-k8s replay
+            state_store.record_op_start(state_dir, 'demo', 'prepare', 'job-2', 'sha2', 'prepare')
+            state_store.record_op_finish(state_dir, 'job-2', 'succeeded', 'prepare', 'sha2', 'demo')
+            with self.assertRaises(state_store.StateError) as drift:
+                state_store.check_submit_admission(state_dir, 'harbor', 'sha3')
+            self.assertEqual(drift.exception.code, 'config_changed_between_stages')
+            adm_cont = state_store.check_submit_admission(state_dir, 'harbor', 'sha2')
+            self.assertEqual(adm_cont, {'is_continuation': True, 'reset_access_wf': False})
+
+            state_store.record_op_start(state_dir, 'demo', 'k8s', 'job-3', 'sha2', 'k8s')
+            state_store.record_op_finish(state_dir, 'job-3', 'succeeded', 'k8s', 'sha2', 'demo')
+            with self.assertRaises(state_store.StateError) as claimed:
+                state_store.check_submit_admission(state_dir, 'prepare', 'sha2')
+            self.assertEqual(claimed.exception.code, 'cluster_claimed')
+
+            # 5) reset --all removes state.json and unblocks fresh deploy
+            state_store.record_op_start(state_dir, 'demo', 'reset', 'job-4', 'sha2', 'reset')
+            state_store.record_op_finish(state_dir, 'job-4', 'succeeded', 'reset', 'sha2', 'demo', reset_all=True)
+            self.assertIsNone(state_store.read_state(state_dir))
+            adm_fresh = state_store.check_submit_admission(state_dir, 'all', 'sha-new')
+            self.assertEqual(adm_fresh, {'is_continuation': False, 'reset_access_wf': False})
+
+            # 6) CLI stage-set and archive-all subcommands work end-to-end
+            res_set = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'stage-set', '--state-dir', str(state_dir), '--stage', 'prepare', '--status', 'succeeded'],
+                capture_output=True, text=True, check=True,
+            )
+            parsed_set = _json.loads(res_set.stdout)
+            self.assertEqual(parsed_set['workflow']['stages']['prepare'], 'succeeded')
+            self.assertEqual(state_store.workflow_stage_status(state_dir, 'prepare'), 'succeeded')
+
+            res_arch = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'archive-all', '--state-dir', str(state_dir)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(_json.loads(res_arch.stdout)['removed'])
+            self.assertIsNone(state_store.read_state(state_dir))
+
 
 if __name__ == '__main__':
     unittest.main()

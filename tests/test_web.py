@@ -668,7 +668,8 @@ class ExecutionPreviewTests(unittest.TestCase):
             self.assertEqual(result['nodes'][0]['arch'], 'arm64')
             self.assertEqual(result['nodes'][0]['os_package'], 'ubuntu-22.04-debs')
             self.assertEqual(result['nodes'][0]['hostname'], 'node1-box')
-            self.assertEqual(list(service.claims_dir.iterdir()), [])
+            self.assertFalse(hasattr(service, 'claims_dir'))
+            self.assertEqual(list(service.cluster_dir.glob('*/state.state.json')), [])
         finally:
             service.close()
 

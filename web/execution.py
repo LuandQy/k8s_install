@@ -21,10 +21,16 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
 import uuid
+
+_LIB_DIR = str(Path(__file__).resolve().parent.parent / 'lib')
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+import state_store
 
 from artifact_digest import resolve as resolve_artifact_sha
 from config_model import ModelError, _quote, default_config, discover_kubernetes_versions, export_env, import_env, normalize_config, schema
@@ -727,7 +733,6 @@ class ExecutionService:
             os.close(self.lock_fd)
             fail(409, 'executor_busy', '此任务目录已有执行器运行。')
         self.jobs_dir = protected_directory(self.data / 'jobs', trusted_uid)
-        self.claims_dir = protected_directory(self.data / 'claims', trusted_uid)
         self.cluster_dir = protected_directory(self.data / 'cluster', trusted_uid)
         self.preview_cli = preview_cli
         self.runner = runner or CLIRunner(self.project)
@@ -772,15 +777,24 @@ class ExecutionService:
                         pass  # The durable interrupted record still blocks new jobs.
                     job.update(state='interrupted', updated_at=stamp(), message='执行器曾中断，实际节点状态未知；可在页面续跑或清理占位后处理。')
                     private_write(record, encoded(job))
+                    if job.get('state_dir'):
+                        try:
+                            state_store.record_op_finish(
+                                job['state_dir'], job['id'], 'interrupted',
+                                job.get('stage') or 'all', job.get('config_sha256', ''),
+                                job.get('cluster_name', ''),
+                            )
+                        except (OSError, state_store.StateError):
+                            pass
                 self.jobs[path.name] = job
             except (OSError, ValueError, KeyError, TypeError):
                 fail(500, 'invalid_records', '任务记录无法可靠恢复，请管理员核查；不会自动执行。')
-        for path in self.claims_dir.iterdir():
-            protected_path(path, self.trusted_uid)
+        for state_file in self.cluster_dir.glob('*/state.state.json'):
+            protected_path(state_file, self.trusted_uid)
             try:
-                strict_json(path.read_text(encoding='utf-8'))
-            except (ValueError, KeyError, OSError):
-                fail(500, 'invalid_records', '集群占用记录损坏，请管理员核查。')
+                state_store.read_state(state_file.parent / 'state')
+            except state_store.StateError as err:
+                fail(err.status, err.code, err.message)
 
     def capabilities(self):
         return {'enabled': True, 'executor': copy.deepcopy(self.identity), 'operation': 'all',
@@ -1129,30 +1143,6 @@ class ExecutionService:
             fail(409, 'idempotency_conflict', '该 request_id 已绑定其他提交，不能重复执行。')
         return self._snapshot(self.jobs[identifier])
 
-    @staticmethod
-    def _is_zero_mutation_access_failure(prev_job, state_dir):
-        if not prev_job or prev_job.get('state') != 'failed':
-            return False
-        if (Path(str(state_dir) + '.deployment').exists()
-                or Path(str(state_dir) + '.harbor.deployment').exists()
-                or (state_dir / 'cluster.env').exists()):
-            return False
-        wf_dir = Path(str(state_dir) + '.workflow')
-        if not wf_dir.exists():
-            return prev_job.get('stage') in ('prepare', 'all')
-        if (wf_dir / 'prepare-started').exists():
-            return False
-        records = list(wf_dir.glob('*.json'))
-        if not records:
-            return True
-        if len(records) == 1 and records[0].name == 'access.json':
-            try:
-                data = strict_json(records[0].read_text(encoding='utf-8'))
-                return data.get('status') in ('failed', 'running')
-            except (OSError, ValueError, TypeError):
-                return False
-        return False
-
     def submit(self, body):
         required = {'request_id', 'plan_id', 'config_sha256', 'acknowledged', 'credentials', 'debug'}
         if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'stage', 'confirm_cluster'}:
@@ -1206,39 +1196,18 @@ class ExecutionService:
             env = self._environment(plan, body['credentials'])
             settings = plan['effective_config']['settings']
             state = Path(settings['STATE_DIR'])
-            claim = self.claims_dir / (cluster + '.json')
-            is_continuation = False
-            reset_access_wf = False
-            if claim.exists() or claim.is_symlink():
-                if stage in ('all', 'prepare', 'harbor', 'k8s'):
-                    try:
-                        claim_data = strict_json(claim.read_text(encoding='utf-8'))
-                        prev_id = claim_data.get('id')
-                        prev_job = self.jobs.get(prev_id)
-                        if stage in ('all', 'prepare') and self._is_zero_mutation_access_failure(prev_job, state):
-                            is_continuation = True
-                            reset_access_wf = True
-                        elif (stage in ('prepare', 'harbor', 'k8s')
-                                and prev_job and prev_job.get('state') not in ACTIVE
-                                and prev_job.get('state') != 'interrupted'
-                                and not (prev_job.get('stage') in ('all', 'k8s') and prev_job.get('state') == 'succeeded')):
-                            if prev_job.get('config_sha256') != plan['config_sha256']:
-                                fail(409, 'config_changed_between_stages', '分阶段提交期间集群配置已变化；请恢复原配置或由管理员通过 CLI 核查。')
-                            is_continuation = True
-                    except ExecutionError:
-                        raise
-                    except Exception:
-                        pass
-                if not is_continuation:
-                    fail(409, 'cluster_claimed', '此集群已有部署任务记录；请使用原配置、页面清理占位或 CLI 核查维护。')
-            if reset_access_wf:
+            try:
+                adm = state_store.check_submit_admission(state, stage, plan['config_sha256'], jobs_by_id=self.jobs)
+            except state_store.StateError as err:
+                fail(err.status, err.code, err.message)
+            if adm['reset_access_wf']:
                 wf_dir = Path(str(state) + '.workflow')
                 for stale in ('access.json', 'access-identity.json', 'access-identity.sha256', 'fingerprint'):
                     candidate = wf_dir / stale
                     if candidate.exists() or candidate.is_symlink():
                         candidate.unlink()
-            # Claim is durable before any child or workflow state can be created.
-            private_write(claim, encoded({'id': identifier, 'cluster_name': cluster, 'created_at': stamp()}))
+            # Cluster state record is durable before any child or workflow state can be created.
+            state_store.record_op_start(state, cluster, stage, identifier, plan['config_sha256'], stage)
             try:
                 directory = protected_directory(self.jobs_dir / identifier, self.trusted_uid)
                 cluster_root = protected_directory(state.parent, self.trusted_uid)
@@ -1366,6 +1335,7 @@ class ExecutionService:
                         self._save(job)
                     except OSError:
                         pass
+        cluster_lock = None
         try:
             with self.lock:
                 job = self.jobs[identifier]
@@ -1373,10 +1343,19 @@ class ExecutionService:
                 if job['stop_requested']:
                     job.update(state='stopped', exit_code=130, updated_at=stamp(), message='任务在开始前收到停止请求，未启动 CLI。')
                     self._save(job)
+                    try:
+                        state_store.record_op_finish(
+                            job['state_dir'], identifier, 'stopped', job.get('stage') or 'all',
+                            job.get('config_sha256', ''), job.get('cluster_name', ''),
+                        )
+                    except (OSError, state_store.StateError):
+                        pass
                     return
+                cluster_lock = state_store.ClusterLock(job['state_dir']).acquire()
                 job.update(state='running', updated_at=stamp(), message='CLI 正在执行；进度以阶段回执为准。')
                 self._save(job)
                 runner_job = copy.deepcopy(job)
+            env['RISE_CLUSTER_LOCK_HELD'] = os.path.realpath(str(runner_job['state_dir']))
             rc = self.runner(runner_job, env, emit)
             emit(b'', final=True)
             if stream_failed or type(rc) is not int:
@@ -1384,13 +1363,16 @@ class ExecutionService:
             with self.lock:
                 job = self.jobs[identifier]
                 state = 'succeeded' if rc == 0 else ('stopped' if rc == 130 and job['stop_requested'] else 'failed')
-                if state == 'succeeded' and job.get('stage') == 'reset' and job.get('reset_all'):
-                    claim_path = self.claims_dir / (job['cluster_name'] + '.json')
-                    try:
-                        if claim_path.exists() or claim_path.is_symlink():
-                            claim_path.unlink()
-                    except OSError:
-                        pass
+                is_reset_all = bool(job.get('stage') == 'reset' and job.get('reset_all'))
+                try:
+                    state_store.record_op_finish(
+                        job['state_dir'], identifier, state, job.get('stage') or 'all',
+                        job.get('config_sha256', ''), job.get('cluster_name', ''),
+                        reset_all=is_reset_all,
+                    )
+                except (OSError, state_store.StateError):
+                    pass
+                if state == 'succeeded' and is_reset_all:
                     success_msg = '全量清理 (reset --all) 已完成，已归档本地状态并释放集群占用；可直接发起全新部署。'
                 else:
                     success_msg = 'CLI 全流程已完成；请核对最终验收回执。'
@@ -1409,37 +1391,25 @@ class ExecutionService:
                     self._save(job)
                 except OSError:
                     pass
+                try:
+                    state_store.record_op_finish(
+                        job['state_dir'], identifier, 'interrupted', job.get('stage') or 'all',
+                        job.get('config_sha256', ''), job.get('cluster_name', ''),
+                    )
+                except (OSError, state_store.StateError):
+                    pass
         finally:
+            if cluster_lock is not None:
+                cluster_lock.release()
             env.clear()
 
     def _snapshot(self, job):
         result = copy.deepcopy(job)
-        workflow = Path(job['state_dir'] + '.workflow')
-        # Read only generated, bounded stage records. Never trust a supplied path
-        # in a receipt, and never follow a record's run/evidence path here.
-        newest = None
-        stages_map = {}
-        if workflow.exists():
-            protected_path(workflow, self.trusted_uid, directory=True)
-            for record in workflow.glob('*.json'):
-                if record.stat().st_size > 64 * 1024:
-                    continue
-                try:
-                    protected_path(record, self.trusted_uid)
-                except ExecutionError:
-                    # One foreign/symlinked record must not make every job view
-                    # fail; show the last usable stage instead.
-                    continue
-                try:
-                    value = strict_json(record.read_text(encoding='utf-8'))
-                    if isinstance(value, dict) and isinstance(value.get('stage'), str) and re.fullmatch(r'[a-z-]{1,40}', value['stage']):
-                        st_name = value['stage']
-                        st_status = str(value.get('status') or '')
-                        stages_map[st_name] = st_status
-                        item = (record.stat().st_mtime_ns, st_name)
-                        newest = max(newest, item) if newest else item
-                except (ValueError, OSError, AttributeError):
-                    continue
+        # Read only generated, bounded stage records via shared state_store.
+        stages_map, newest_stage = state_store.read_workflow_stages(
+            job['state_dir'],
+            path_guard=lambda p, directory=False: protected_path(p, self.trusted_uid, directory=directory),
+        )
         result['stage'] = result.get('stage') or 'all'
         result['prepare_succeeded'] = (stages_map.get('prepare') == 'succeeded')
         if result.get('config_path') and Path(str(result['config_path'])).is_file():
@@ -1467,15 +1437,15 @@ class ExecutionService:
             result.setdefault('registry_mode', 'harbor')
         if stages_map:
             result['workflow_stages'] = stages_map
-        if newest:
-            result['workflow_stage'] = newest[1]
+        if newest_stage:
+            result['workflow_stage'] = newest_stage
         failed_stage = ''
         for cand in RESUMABLE_FROM_STEPS:
             if stages_map.get(cand) in ('failed', 'running'):
                 failed_stage = cand
                 break
-        if not failed_stage and newest and newest[1] in RESUMABLE_FROM_STEPS and stages_map.get(newest[1]) != 'succeeded':
-            failed_stage = newest[1]
+        if not failed_stage and newest_stage and newest_stage in RESUMABLE_FROM_STEPS and stages_map.get(newest_stage) != 'succeeded':
+            failed_stage = newest_stage
         if failed_stage:
             result['failed_stage'] = failed_stage
         if result.get('state') in ('failed', 'stopped', 'interrupted') and result.get('config_path') and result.get('stage') not in ('add-workers', 'reset', 'redeploy'):
@@ -1890,143 +1860,18 @@ class ExecutionService:
             env.clear()
 
     def _cluster_dirs(self):
-        candidates = []
-        if self.cluster_dir.is_dir():
-            candidates.extend(sorted(self.cluster_dir.glob('*/state')))
-            for suffix in ('*/state.deployment', '*/state.harbor', '*/state.harbor.deployment'):
-                for dep in sorted(self.cluster_dir.glob(suffix)):
-                    if dep.is_dir() and (dep / 'cluster.env').is_file():
-                        candidates.append(dep.parent / 'state')
-        proj_state = self.project / 'state'
-        if proj_state.is_dir():
-            try:
-                protected_path(proj_state, self.trusted_uid, directory=True)
-                for entry in sorted(proj_state.iterdir()):
-                    if entry.is_dir() and entry.name.endswith('.harbor.deployment') and (entry / 'cluster.env').is_file():
-                        candidates.append(proj_state / entry.name[:-len('.harbor.deployment')])
-                    elif entry.is_dir() and entry.name.endswith('.harbor') and (entry / 'cluster.env').is_file():
-                        candidates.append(proj_state / entry.name[:-len('.harbor')])
-                    elif entry.is_dir() and entry.name.endswith('.deployment') and (entry / 'cluster.env').is_file():
-                        candidates.append(proj_state / entry.name[:-len('.deployment')])
-                    else:
-                        candidates.append(entry)
-            except (OSError, ExecutionError):
-                pass
-        seen = set()
-        result = []
-        for path in candidates:
-            receipt = Path(str(path) + '.deployment')
-            harbor_state = Path(str(path) + '.harbor')
-            harbor_receipt = Path(str(path) + '.harbor.deployment')
-            related = [path, receipt, harbor_state, harbor_receipt]
-            if not any(d.is_dir() and (d / 'cluster.env').is_file() for d in related):
-                continue
-            try:
-                for d in related:
-                    if d.exists():
-                        protected_path(d, self.trusted_uid, directory=True)
-            except (OSError, ExecutionError):
-                continue
-            real = os.path.realpath(str(path))
-            if real in seen:
-                continue
-            seen.add(real)
-            result.append(path)
-        return result
+        return state_store.discover_state_dirs(
+            self.cluster_dir,
+            project_root=self.project,
+            path_guard=lambda p, directory=False: protected_path(p, self.trusted_uid, directory=directory),
+        )
 
     def _read_cluster_record(self, state_dir):
-        receipt = Path(str(state_dir) + '.deployment')
-        harbor_state = Path(str(state_dir) + '.harbor')
-        harbor_receipt = Path(str(state_dir) + '.harbor.deployment')
-        if not receipt.is_dir() or not ((receipt / 'status').is_file() or (receipt / 'cluster.env').is_file()):
-            if harbor_receipt.is_dir():
-                receipt = harbor_receipt
-        env_path = None
-        for cand in (state_dir / 'cluster.env', receipt / 'cluster.env',
-                     harbor_state / 'cluster.env', harbor_receipt / 'cluster.env'):
-            if cand.is_file():
-                env_path = cand
-                break
-        if env_path is None:
-            env_path = receipt / 'cluster.env'
-        protected_path(env_path, self.trusted_uid)
-        parsed = import_env(env_path.read_text(encoding='utf-8'))
-        settings = parsed['settings']
-        dep_status = 'unknown'
-        status_file = receipt / 'status'
-        if status_file.is_file():
-            try:
-                dep_status = status_file.read_text(encoding='utf-8').strip() or 'unknown'
-            except OSError:
-                dep_status = 'unknown'
-        etcd_cleared = False
-        cleared_file = receipt / 'etcd-data-cleared'
-        if cleared_file.is_file():
-            try:
-                etcd_cleared = cleared_file.read_text(encoding='utf-8').strip() == 'true'
-            except OSError:
-                etcd_cleared = False
-        pending_expansion = Path(str(state_dir) + '.expansion').exists()
-        components = settings.get('COMPONENTS', 'all')
-        has_reset_receipt = (receipt / 'id').is_file() and (receipt / 'last-run').is_file() and (receipt / 'identity.json').is_file()
-        harbor_ca_path = ''
-        work_dir_str = settings.get('WORK_DIR') or ''
-        ca_candidates = [state_dir / 'harbor-ca.pem', harbor_state / 'harbor-ca.pem']
-        if work_dir_str:
-            ca_candidates.append(Path(work_dir_str) / 'pki' / 'root.crt')
-        for ca_cand in ca_candidates:
-            try:
-                if ca_cand.is_file():
-                    protected_path(ca_cand, self.trusted_uid)
-                    harbor_ca_path = str(ca_cand)
-                    break
-            except (OSError, ExecutionError):
-                continue
-        wf_stages = {}
-        wf_dir = Path(str(state_dir) + '.workflow')
-        if wf_dir.is_dir():
-            for rec in sorted(wf_dir.glob('*.json')):
-                if rec.stat().st_size > 64 * 1024:
-                    continue
-                try:
-                    data = strict_json(rec.read_text(encoding='utf-8'))
-                    if not isinstance(data, dict):
-                        continue
-                    st = data.get('stage')
-                    sv = data.get('status')
-                    if isinstance(st, str) and isinstance(sv, str):
-                        wf_stages[st] = sv
-                except (OSError, ValueError):
-                    continue
-        return {
-            'cluster_name': settings.get('CLUSTER_NAME', state_dir.name),
-            'state_dir': str(state_dir),
-            'kube_version': settings.get('KUBE_VERSION', ''),
-            'artifact_file': settings.get('ARTIFACT_FILE', ''),
-            'components': components,
-            'endpoint_type': settings.get('ENDPOINT_TYPE', 'local'),
-            'registry_mode': settings.get('REGISTRY_MODE', 'harbor'),
-            'external_registry_url': settings.get('EXTERNAL_REGISTRY_URL', ''),
-            'registry_username': settings.get('REGISTRY_USERNAME', ''),
-            'registry_upload': settings.get('REGISTRY_UPLOAD', True),
-            'registry_skip_tls_verify': settings.get('REGISTRY_SKIP_TLS_VERIFY', False),
-            'harbor_domain': settings.get('HARBOR_DOMAIN', ''),
-            'harbor_vip': settings.get('HARBOR_VIP', ''),
-            'harbor_port': settings.get('HARBOR_PORT', 443),
-            'harbor_ca_path': harbor_ca_path,
-            'ssh_auth_mode': settings.get('SSH_AUTH_MODE', 'bootstrap'),
-            'ssh_key': settings.get('SSH_KEY', '/root/.ssh/rise_deploy'),
-            'deployment_status': dep_status,
-            'etcd_data_cleared': etcd_cleared,
-            'pending_expansion': pending_expansion,
-            'expandable': dep_status == 'complete' and not pending_expansion and components != 'harbor',
-            'resettable': dep_status in ('complete', 'running', 'interrupted') and not pending_expansion and components != 'harbor' and has_reset_receipt,
-            'resettable_all': dep_status in ('complete', 'running', 'interrupted', 'reset') and not pending_expansion and has_reset_receipt,
-            'redeployable': dep_status == 'reset' and etcd_cleared and not pending_expansion and components != 'harbor',
-            'nodes': [{'name': n['name'], 'address': n['address'], 'internal_address': n['internal_address'],
-                       'arch': n['arch'], 'os': n['os'], 'roles': n['roles']} for n in parsed['nodes']],
-            'workflow_stages': wf_stages,
-        }, parsed
+        return state_store.inspect_cluster(
+            state_dir,
+            import_env,
+            path_guard=lambda p, directory=False: protected_path(p, self.trusted_uid, directory=directory),
+        )
 
     def clusters(self):
         items = []
@@ -2157,7 +2002,7 @@ class ExecutionService:
                 return self._verify_idempotency(identifier, binding)
             if self.closed:
                 fail(503, 'executor_closing', '执行器正在关闭。')
-            if any(job['state'] in ACTIVE for job in self.jobs.values()):
+            if any(job['state'] in ACTIVE for job in self.jobs.values()) or state_store.is_cluster_locked(state_dir):
                 fail(409, 'job_busy', '已有部署或扩容任务执行中；不自动排队。')
             self._source_check()
             env = self._base_env()
@@ -2200,6 +2045,7 @@ class ExecutionService:
                        'log_level': 'debug' if body['debug'] else 'info',
                        'allow_format': allow_format,
                        'binding': binding}
+                state_store.record_op_start(state_dir, cluster, 'add-workers', identifier, job['config_sha256'], 'add-workers')
                 self.jobs[identifier] = job
                 self._save(job)
                 env['DELIVERY_STOP_FILE'] = str(directory / 'stop-requested')
@@ -2297,7 +2143,7 @@ class ExecutionService:
                 return self._verify_idempotency(identifier, binding)
             if self.closed:
                 fail(503, 'executor_closing', '执行器正在关闭。')
-            if any(job['state'] in ACTIVE for job in self.jobs.values()):
+            if any(job['state'] in ACTIVE for job in self.jobs.values()) or state_store.is_cluster_locked(state_dir):
                 fail(409, 'job_busy', '已有部署或运维任务执行中；不自动排队。')
             self._source_check()
             reset_cfg = {'schema_version': 1, 'settings': copy.deepcopy(existing['settings']), 'nodes': nodes_copy}
@@ -2331,6 +2177,7 @@ class ExecutionService:
                        'reset_all': reset_all,
                        'confirm_token': confirm_token,
                        'binding': binding}
+                state_store.record_op_start(state_dir, cluster, 'reset', identifier, job['config_sha256'], 'reset')
                 self.jobs[identifier] = job
                 self._save(job)
                 env['DELIVERY_STOP_FILE'] = str(directory / 'stop-requested')
@@ -2437,7 +2284,7 @@ class ExecutionService:
                 return self._verify_idempotency(identifier, binding)
             if self.closed:
                 fail(503, 'executor_closing', '执行器正在关闭。')
-            if any(job['state'] in ACTIVE for job in self.jobs.values()):
+            if any(job['state'] in ACTIVE for job in self.jobs.values()) or state_store.is_cluster_locked(state_dir):
                 fail(409, 'job_busy', '已有部署或运维任务执行中；不自动排队。')
             self._source_check()
             redeploy_cfg = {'schema_version': 1, 'settings': copy.deepcopy(existing['settings']), 'nodes': nodes_copy}
@@ -2470,6 +2317,7 @@ class ExecutionService:
                        'artifact_file': artifact_file,
                        'artifact_sha256': artifact_sha256,
                        'binding': binding}
+                state_store.record_op_start(state_dir, cluster, 'redeploy', identifier, job['config_sha256'], 'redeploy')
                 self.jobs[identifier] = job
                 self._save(job)
                 env['DELIVERY_STOP_FILE'] = str(directory / 'stop-requested')
@@ -2495,13 +2343,14 @@ class ExecutionService:
                         message=(job.get('message') or '执行结果未知') + '（已由管理员确认解除中断恢复锁）',
                     )
                     self._save(job)
-            for claim_path in list(self.claims_dir.iterdir()):
-                try:
-                    claim = strict_json(claim_path.read_text(encoding='utf-8'))
-                    if claim.get('id') not in self.jobs:
-                        claim_path.unlink()
-                except (OSError, ValueError):
-                    pass
+                    if job.get('state_dir'):
+                        try:
+                            state_store.record_op_finish(
+                                job['state_dir'], job['id'], 'failed', job.get('stage') or 'all',
+                                job.get('config_sha256', ''), job.get('cluster_name', ''),
+                            )
+                        except (OSError, state_store.StateError):
+                            pass
             self.recovery_required = False
             return self.capabilities()
 
@@ -2511,25 +2360,21 @@ class ExecutionService:
         with self.lock:
             if any(job['state'] in ACTIVE for job in self.jobs.values()):
                 fail(409, 'job_busy', '已有任务执行中，不能清理集群占位。')
-            claim_path = self.claims_dir / (cluster_name + '.json')
-            cleared_claim = False
-            if claim_path.exists() or claim_path.is_symlink():
-                claim_path.unlink()
-                cleared_claim = True
-            prepare_markers = {self.cluster_dir / cluster_name / 'state.workflow' / 'prepare-started'}
-            for job in self.jobs.values():
-                if job.get('cluster_name') == cluster_name and job.get('state_dir'):
-                    prepare_markers.add(Path(job['state_dir'] + '.workflow') / 'prepare-started')
-            cleared_prepare_started = False
-            for marker in prepare_markers:
-                if marker.exists() or marker.is_symlink():
-                    marker.unlink()
-                    cleared_prepare_started = True
+            state_dir = self.cluster_dir / cluster_name / 'state'
+            extra_markers = [
+                Path(job['state_dir'] + '.workflow') / 'prepare-started'
+                for job in self.jobs.values()
+                if job.get('cluster_name') == cluster_name and job.get('state_dir')
+            ]
+            try:
+                res = state_store.clear_abandoned_state(state_dir, extra_prepare_markers=extra_markers)
+            except state_store.StateError as err:
+                fail(err.status, err.code, err.message)
             return {
                 'ok': True,
                 'cluster_name': cluster_name,
-                'cleared_claim': cleared_claim,
-                'cleared_prepare_started': cleared_prepare_started,
+                'cleared_claim': res['cleared_state'],
+                'cleared_prepare_started': res['cleared_prepare_started'],
             }
 
     def clear_expansion(self, body):
@@ -2580,17 +2425,11 @@ class ExecutionService:
             }
 
     def _workflow_stage_status(self, state_dir, stage):
-        record = Path(str(state_dir) + '.workflow') / ('%s.json' % stage)
-        if not record.is_file():
-            return ''
-        try:
-            protected_path(record, self.trusted_uid)
-            value = strict_json(record.read_text(encoding='utf-8'))
-        except (ExecutionError, OSError, ValueError):
-            return ''
-        if isinstance(value, dict):
-            return str(value.get('status') or '')
-        return ''
+        return state_store.workflow_stage_status(
+            state_dir,
+            stage,
+            path_guard=lambda p, directory=False: protected_path(p, self.trusted_uid, directory=directory),
+        )
 
     @staticmethod
     def _storage_signature(nodes):
@@ -2723,10 +2562,11 @@ class ExecutionService:
                     fail(409, 'confirmation_mismatch', '确认集群名称与目标集群（%s）不一致。' % cluster)
                 env['RISE_ALLOW_FORMAT'] = 'true'
                 env['RISE_CONFIRM_CLUSTER'] = cluster
+            if state_store.is_cluster_locked(state_dir):
+                fail(409, 'job_busy', '此集群已有操作正在执行；不自动排队。')
             runs_dir = orig.get('runs_dir') or str(state_dir.parent / 'runs')
             ledger_dir = orig.get('ledger_dir') or str(state_dir.parent / 'ledger')
-            claim = self.claims_dir / (cluster + '.json')
-            private_write(claim, encoded({'id': identifier, 'cluster_name': cluster, 'created_at': stamp()}))
+            state_store.record_op_start(state_dir, cluster, 'resume', identifier, config_sha256, 'resume')
             try:
                 directory = protected_directory(self.jobs_dir / identifier, self.trusted_uid)
                 if has_config:

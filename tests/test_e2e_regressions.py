@@ -678,8 +678,8 @@ print_delivery_summary
                 'debug': False,
             })
             svc.threads[j1['id']].join(timeout=10)
-            claim_file = svc.claims_dir / 'reset-all-k8s.json'
-            self.assertTrue(claim_file.is_file())
+            state_file = svc.cluster_dir / 'reset-all-k8s' / 'state.state.json'
+            self.assertTrue(state_file.is_file())
 
             st = svc.cluster_dir / 'reset-all-k8s' / 'state'
             rcpt = svc.cluster_dir / 'reset-all-k8s' / 'state.deployment'
@@ -707,7 +707,7 @@ print_delivery_summary
             self.assertEqual(svc.jobs[j_reset['id']]['state'], 'succeeded')
             self.assertTrue(captured_jobs[-1]['reset_all'])
             self.assertEqual(captured_jobs[-1]['confirm_token'], 'RESET-ALL:reset-all-k8s')
-            self.assertFalse(claim_file.exists(), 'reset --all success must release cluster claim')
+            self.assertFalse(state_file.exists(), 'reset --all success must release cluster state')
 
             # Fresh deploy with the same cluster name must now succeed without 409 cluster_claimed
             prev2 = svc.preview(cfg)
@@ -738,7 +738,8 @@ print_delivery_summary
             (h_rcpt / 'id').write_text('id-h-1\n', encoding='utf-8')
             (h_rcpt / 'last-run').write_text('/tmp/rh1\n', encoding='utf-8')
             (h_rcpt / 'identity.json').write_text('[]\n', encoding='utf-8')
-            (svc.claims_dir / 'harbor-ra.json').write_text('{"id":"x","cluster_name":"harbor-ra"}', encoding='utf-8')
+            h_state_file = svc.cluster_dir / 'harbor-ra' / 'state.state.json'
+            h_state_file.write_text('{"schema":1,"cluster_name":"harbor-ra","state_dir":"' + str(svc.cluster_dir / 'harbor-ra' / 'state') + '"}', encoding='utf-8')
 
             listed_h = {c['cluster_name']: c for c in svc.clusters()['clusters']}['harbor-ra']
             self.assertFalse(listed_h['resettable'])
@@ -766,7 +767,7 @@ print_delivery_summary
             svc.threads[j_hr['id']].join(timeout=10)
             self.assertEqual(svc.jobs[j_hr['id']]['state'], 'succeeded')
             self.assertEqual(captured_jobs[-1]['confirm_token'], 'RESET-ALL:harbor-ra')
-            self.assertFalse((svc.claims_dir / 'harbor-ra.json').exists())
+            self.assertFalse(h_state_file.exists())
         finally:
             svc.close()
 
