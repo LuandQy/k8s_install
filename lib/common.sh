@@ -201,6 +201,33 @@ controller_lock() {
     fi
     flock -n 8 || die '控制端已有部署操作执行中'
 }
+cluster_lock() {
+    [ -n "${STATE_DIR:-}" ] || return 0
+    local real_state lock_file
+    if command -v python3 >/dev/null 2>&1; then
+        real_state=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$STATE_DIR")
+    else
+        real_state="$STATE_DIR"
+    fi
+    # Web executor or a parent CLI script already holds <state_dir>.lock.
+    if [ -n "${RISE_CLUSTER_LOCK_HELD:-}" ] && [ "$RISE_CLUSTER_LOCK_HELD" = "$real_state" ]; then
+        return 0
+    fi
+    need flock
+    mkdir -p "$(dirname -- "$STATE_DIR")"
+    lock_file="${STATE_DIR}.lock"
+    if [ ! /dev/fd/9 -ef "$lock_file" ]; then
+        exec 9>"$lock_file"
+    fi
+    flock -n 9 || die "此集群已有进程正在执行操作，请等待完成（锁: ${lock_file}）"
+    RISE_CLUSTER_LOCK_HELD="$real_state"
+    export RISE_CLUSTER_LOCK_HELD
+    RISE_CLI_STATE_OWNER_PID="$$"
+}
+state_store_sync() {
+    [ -n "${STATE_DIR:-}" ] && [ -f "$ROOT/lib/state_store.py" ] && command -v python3 >/dev/null 2>&1 || return 0
+    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/lib/state_store.py" "$@" >/dev/null 2>&1 || true
+}
 assert_no_pending_expansion() {
     [ ! -e "${STATE_DIR}.expansion" ] || die "存在未完成扩容，禁止按旧清单继续部署或删除；请先核对 ${STATE_DIR}.expansion 中的运行记录和全部节点"
 }

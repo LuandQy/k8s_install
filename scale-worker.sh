@@ -78,6 +78,7 @@ elif [ "${REGISTRY_MODE:-harbor}" = external-registry ]; then
     validate_password
 fi
 controller_lock
+cluster_lock
 assert_no_pending_expansion
 expansion_check_receipt
 choose_kk
@@ -133,6 +134,9 @@ RUN_DIR="$RUN_DIR/check" bash "$ROOT/check.sh" --env "$RUN_DIR/expanded.env" --c
 expansion_check_identity "$RUN_DIR/check/summary.json"
 mkdir "${STATE_DIR}.expansion"
 printf '%s\n' "$RUN_DIR" > "${STATE_DIR}.expansion/run"
+if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+    state_store_sync op-start --state-dir "$STATE_DIR" --cluster "${CLUSTER_NAME:-}" --op add-workers --stage add-workers --job-id "cli-$$"
+fi
 printf '%s\n' "$RUN_DIR/expanded.env" > "${STATE_DIR}.expansion/expanded-env"
 [ -z "$ARTIFACT_FILE" ] || ensure_artifact_extracted
 args=(run --workdir "$WORK_DIR" playbooks/add_workers.yaml --project-addr "$ROOT/kk-project" -i "$RUN_DIR/inventory.yaml" -c "$RUN_DIR/config.yaml")
@@ -162,5 +166,8 @@ if [ "${NFS_MODE:-none}" != none ] || [ "${NTP_MODE:-existing}" != existing ]; t
     export RUN_DIR
 fi
 mv "${STATE_DIR}.expansion" "$RUN_DIR/expansion-complete"
+if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+    state_store_sync op-finish --state-dir "$STATE_DIR" --state succeeded --stage add-workers --cluster "${CLUSTER_NAME:-}" --job-id "cli-$$"
+fi
 workflow_sync_and_post_verify "$RUN_DIR/check-after/summary.json"
 log "worker 扩容完成: $RUN_DIR"

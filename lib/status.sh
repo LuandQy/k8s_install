@@ -49,6 +49,7 @@ deployment_status() {
     local -a records=() receipt_status=()
     if [ -n "${STATUS_STATE_DIR:-}" ]; then
         records=("$STATUS_STATE_DIR" "${STATUS_STATE_DIR}.deployment" "${STATUS_STATE_DIR}.harbor.deployment" "${STATUS_STATE_DIR}.expansion" "${STATUS_STATE_DIR}.workflow")
+        [ ! -e "${STATUS_STATE_DIR}.state.json" ] || records+=("${STATUS_STATE_DIR}.state.json")
     else
         if status_readable_path "$ROOT/runtime/cli" dir; then
             records+=("$ROOT"/runtime/cli/*/state*)
@@ -78,10 +79,31 @@ deployment_status() {
     fi
     for record in "${records[@]}"; do
         if ! [ -e "$record" ] && ! [ -L "$record" ] && [ -z "${STATUS_STATE_DIR:-}" ]; then continue; fi
+        base=$(basename "$record")
+        case "$base" in
+            *.lock) continue;;
+            *.state.json)
+                if status_readable_path "$record" file; then
+                    found=true
+                    local st_summary lock_label='未锁定' st_dir_base="${record%.state.json}"
+                    if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/lib/state_store.py" ]; then
+                        if PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/lib/state_store.py" lock-status --state-dir "$st_dir_base" 2>/dev/null | grep -q '"locked": true'; then
+                            lock_label='执行中'
+                        fi
+                    fi
+                    if st_summary=$(jq -er 'select(type=="object" and .schema==1) | "lifecycle=\(.lifecycle // "unknown")，操作=\(.active_op.op // .last_op.op // "-")，状态=\(.active_op.stage // .last_op.state // "-")"' "$record" 2>/dev/null); then
+                        printf '统一状态：%s（%s，锁=%s）\n' "$record" "$st_summary" "$lock_label"
+                    else
+                        status_read_error "$record"; readable=false
+                    fi
+                else
+                    rc=$?; [ "$rc" -ne 2 ] || readable=false
+                fi
+                continue;;
+        esac
         if status_readable_path "$record" dir; then :; else
             rc=$?; [ "$rc" -ne 2 ] || readable=false; continue
         fi
-        base=$(basename "$record")
         case "$base" in
             *.workflow)
                 found=true

@@ -246,6 +246,7 @@ if [ "$stage" = install ] || [ "$stage" = resume ] || [ "$stage" = redeploy-run 
     [ "$COMPONENTS" = harbor ] || [ ! -e "$STATE_DIR/identity.json" ] || die '此集群已有交付状态，扩容请使用 add-workers，不能重新安装'
 fi
 controller_lock
+cluster_lock
 assert_no_pending_expansion
 if [ "$stage" = all ] || [ "$stage" = install ] || [ "$stage" = deps ] || [ "$stage" = resume ] || [ "$stage" = redeploy-run ]; then
     preflight_artifact
@@ -373,6 +374,10 @@ else
 fi
 printf '%s\n' "$RUN_DIR" > "$RECEIPT/last-run"
 printf 'running\n' > "$RECEIPT/status"
+if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+    _ss_stage="$stage"; [ "$_ss_stage" != redeploy-run ] || _ss_stage=redeploy
+    state_store_sync op-start --state-dir "$STATE_DIR" --cluster "${CLUSTER_NAME:-}" --op "$_ss_stage" --stage "$_ss_stage" --job-id "cli-$$"
+fi
 trap resume_capture_exit EXIT
 component_update_controller_hosts
 [ -z "$ARTIFACT_FILE" ] || ensure_artifact_extracted
@@ -409,6 +414,10 @@ else
     if [ "$stage" = redeploy-run ]; then workflow_sync_and_post_verify "$RUN_DIR/check/summary.json"; fi
 fi
 printf 'complete\n' > "$RECEIPT/status"
+if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+    _ss_stage="$stage"; [ "$_ss_stage" != redeploy-run ] || _ss_stage=redeploy
+    state_store_sync op-finish --state-dir "$STATE_DIR" --state succeeded --stage "$_ss_stage" --cluster "${CLUSTER_NAME:-}" --job-id "cli-$$"
+fi
 print_delivery_summary() {
     local line state_parent runs_dir retain_hint summary_scope reg_mode="${REGISTRY_MODE:-harbor}"
     if [ "${stage:-all}" = redeploy-run ]; then

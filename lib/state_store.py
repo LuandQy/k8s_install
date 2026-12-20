@@ -559,6 +559,26 @@ def _cli():
     p_set.add_argument('--run-dir', default='')
     p_set.add_argument('--fingerprint', default='')
 
+    p_start = sub.add_parser('op-start')
+    p_start.add_argument('--state-dir', required=True)
+    p_start.add_argument('--cluster', default='')
+    p_start.add_argument('--op', required=True)
+    p_start.add_argument('--stage', required=True)
+    p_start.add_argument('--job-id', default='')
+    p_start.add_argument('--config-sha', default='')
+
+    p_fin = sub.add_parser('op-finish')
+    p_fin.add_argument('--state-dir', required=True)
+    p_fin.add_argument('--state', required=True, choices=('succeeded', 'failed', 'stopped', 'interrupted'))
+    p_fin.add_argument('--stage', required=True)
+    p_fin.add_argument('--job-id', default='')
+    p_fin.add_argument('--cluster', default='')
+    p_fin.add_argument('--config-sha', default='')
+    p_fin.add_argument('--reset-all', action='store_true')
+
+    p_lock = sub.add_parser('lock-status')
+    p_lock.add_argument('--state-dir', required=True)
+
     p_arch = sub.add_parser('archive-all')
     p_arch.add_argument('--state-dir', required=True)
 
@@ -573,6 +593,18 @@ def _cli():
     elif args.cmd == 'stage-set':
         rec = stage_set(args.state_dir, args.stage, args.status, args.run_dir, args.fingerprint)
         print(json.dumps(rec, ensure_ascii=False))
+    elif args.cmd == 'op-start':
+        cluster = args.cluster or Path(args.state_dir).parent.name
+        rec = record_op_start(args.state_dir, cluster, args.op, args.job_id, args.config_sha, args.stage)
+        print(json.dumps(rec, ensure_ascii=False))
+    elif args.cmd == 'op-finish':
+        rec = record_op_finish(
+            args.state_dir, args.job_id, args.state, args.stage,
+            config_sha256=args.config_sha, cluster_name=args.cluster, reset_all=args.reset_all,
+        )
+        print(json.dumps(rec if rec is not None else {'removed': True}, ensure_ascii=False))
+    elif args.cmd == 'lock-status':
+        print(json.dumps({'locked': is_cluster_locked(args.state_dir)}, ensure_ascii=False))
     elif args.cmd == 'archive-all':
         removed = remove_state(args.state_dir)
         print(json.dumps({'removed': removed}, ensure_ascii=False))

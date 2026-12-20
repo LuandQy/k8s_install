@@ -85,6 +85,7 @@ workflow_write() {
         --arg time "$(date -u +%FT%TZ)" --argjson evidence "$evidence" \
         '{schema:2,stage:$stage,status:$status,run:$run,fingerprint:$fingerprint,updated_at:$time,evidence:$evidence}' > "$tmp"
     mv "$tmp" "$WF_DIR/$1.json"
+    state_store_sync stage-set --state-dir "$STATE_DIR" --stage "$1" --status "$2" --run-dir "$run_dir" --fingerprint "$fp"
 }
 workflow_cleanup_session() {
     if [ -n "${SSH_MUX_DIR:-}" ] && [ -d "${SSH_MUX_DIR}" ]; then
@@ -98,9 +99,13 @@ workflow_cleanup_session() {
     fi
 }
 workflow_exit() {
-    local rc=$?
+    local rc=$? fin_state=failed
     trap - EXIT
     if [ -n "${WF_ACTIVE:-}" ]; then workflow_write "$WF_ACTIVE" failed; fi
+    if [ "$rc" -eq 130 ]; then fin_state=stopped; fi
+    if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+        state_store_sync op-finish --state-dir "$STATE_DIR" --state "$fin_state" --stage "${WF_REQUESTED:-all}" --cluster "${CLUSTER_NAME:-}" --job-id "cli-$$" --config-sha "${WF_FINGERPRINT:-}"
+    fi
     workflow_cleanup_session
     exit "$rc"
 }
@@ -739,7 +744,8 @@ workflow_main() {
     [ "$COMPONENTS" != all ] || [ "$IMPORT_IMAGES" = true ] || die '整套安装不能跳过镜像导入'
     case "$requested" in all|install|resume) ledger_require_runtime;; esac
     [ "$requested" = access ] || [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持离线 bundle 或 preinstalled 依赖模式'
-    linux_root; controller_lock; assert_no_pending_expansion
+    linux_root; controller_lock; cluster_lock; assert_no_pending_expansion
+    WF_REQUESTED="$requested"
     if [ "$requested" != access ] && [ "$requested" != ledger ]; then
         check_work_disk "$WORK_DIR"
     fi
@@ -787,6 +793,9 @@ workflow_main() {
     # A cancelled all/install action leaves neither state nor runs behind.
     umask 077; mkdir -p "$WF_DIR"
     [ -f "$WF_DIR/fingerprint" ] || printf '%s\n' "$WF_FINGERPRINT" > "$WF_DIR/fingerprint"
+    if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+        state_store_sync op-start --state-dir "$STATE_DIR" --cluster "${CLUSTER_NAME:-}" --op "$requested" --stage "$requested" --job-id "cli-$$" --config-sha "$WF_FINGERPRINT"
+    fi
     new_run
     base="$RUN_DIR"
     if [ "$requested" = all ] || [ "$requested" = install ] || [ "$requested" = resume ]; then
@@ -821,6 +830,9 @@ workflow_main() {
     done < <(workflow_steps "$requested")
     workflow_stop_checkpoint
     trap - EXIT
+    if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+        state_store_sync op-finish --state-dir "$STATE_DIR" --state succeeded --stage "$requested" --cluster "${CLUSTER_NAME:-}" --job-id "cli-$$" --config-sha "$WF_FINGERPRINT"
+    fi
     workflow_cleanup_session
     log "分步流程完成；记录: ${WF_DIR}；日志: $base"
 }

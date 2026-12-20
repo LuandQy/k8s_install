@@ -289,6 +289,85 @@ class StateMachineContractTests(unittest.TestCase):
             self.assertTrue(_json.loads(res_arch.stdout)['removed'])
             self.assertIsNone(state_store.read_state(state_dir))
 
+            # 7) CLI op-start / op-finish / lock-status round-trip (Phase 2 Bash<->Python symmetry)
+            res_start = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'op-start', '--state-dir', str(state_dir), '--cluster', 'demo',
+                 '--op', 'all', '--stage', 'all', '--job-id', 'cli-123', '--config-sha', 'sha-cli'],
+                capture_output=True, text=True, check=True,
+            )
+            started = _json.loads(res_start.stdout)
+            self.assertEqual(started['active_op']['job_id'], 'cli-123')
+            self.assertEqual(started['lifecycle'], 'provisioning')
+
+            with state_store.ClusterLock(state_dir):
+                res_lock_busy = subprocess.run(
+                    [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                     'lock-status', '--state-dir', str(state_dir)],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertTrue(_json.loads(res_lock_busy.stdout)['locked'])
+            res_lock_free = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'lock-status', '--state-dir', str(state_dir)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertFalse(_json.loads(res_lock_free.stdout)['locked'])
+
+            res_fin = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'op-finish', '--state-dir', str(state_dir), '--state', 'succeeded',
+                 '--stage', 'all', '--job-id', 'cli-123', '--cluster', 'demo'],
+                capture_output=True, text=True, check=True,
+            )
+            finished = _json.loads(res_fin.stdout)
+            self.assertEqual(finished['lifecycle'], 'complete')
+            self.assertEqual(finished['last_op']['state'], 'succeeded')
+            self.assertNotIn('active_op', finished)
+
+            res_reset_all = subprocess.run(
+                [sys.executable, str(ROOT / 'lib' / 'state_store.py'),
+                 'op-finish', '--state-dir', str(state_dir), '--state', 'succeeded',
+                 '--stage', 'reset', '--job-id', 'cli-124', '--cluster', 'demo', '--reset-all'],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(_json.loads(res_reset_all.stdout)['removed'])
+            self.assertIsNone(state_store.read_state(state_dir))
+
+    def test_phase2_bash_state_store_and_cluster_lock_wiring(self):
+        common_sh = (ROOT / 'lib' / 'common.sh').read_text(encoding='utf-8')
+        workflow_sh = (ROOT / 'lib' / 'workflow.sh').read_text(encoding='utf-8')
+        deploy_sh = (ROOT / 'deploy.sh').read_text(encoding='utf-8')
+        reset_sh = (ROOT / 'reset.sh').read_text(encoding='utf-8')
+        scale_sh = (ROOT / 'scale-worker.sh').read_text(encoding='utf-8')
+        status_sh = (ROOT / 'lib' / 'status.sh').read_text(encoding='utf-8')
+
+        self.assertIn('cluster_lock()', common_sh)
+        self.assertIn('RISE_CLUSTER_LOCK_HELD', common_sh)
+        self.assertIn('state_store_sync()', common_sh)
+
+        self.assertIn('cluster_lock', workflow_sh)
+        self.assertIn('state_store_sync stage-set', workflow_sh)
+        self.assertIn('state_store_sync op-start', workflow_sh)
+        self.assertIn('state_store_sync op-finish', workflow_sh)
+
+        self.assertIn('cluster_lock', deploy_sh)
+        self.assertIn('state_store_sync op-start', deploy_sh)
+        self.assertIn('state_store_sync op-finish', deploy_sh)
+
+        self.assertIn('cluster_lock', reset_sh)
+        self.assertIn('${STATE_DIR}.state.json', reset_sh)
+        self.assertIn('state_store_sync archive-all', reset_sh)
+        self.assertIn('state_store_sync op-finish', reset_sh)
+
+        self.assertIn('cluster_lock', scale_sh)
+        self.assertIn('state_store_sync op-start', scale_sh)
+        self.assertIn('state_store_sync op-finish', scale_sh)
+
+        self.assertIn('*.lock)', status_sh)
+        self.assertIn('*.state.json)', status_sh)
+        self.assertIn('lock-status', status_sh)
+
 
 if __name__ == '__main__':
     unittest.main()
