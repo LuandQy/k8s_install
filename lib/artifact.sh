@@ -291,7 +291,9 @@ prepare_dependencies() {
             is_k8s=true
             nerd_archive="$(resolve_nerdctl_archive "$NODE_ARCH")" || return 1
         fi
-        if [ -f "$ROOT/tools/$NODE_ARCH/busybox" ]; then
+        local busybox_candidate
+        busybox_candidate="$(resolve_asset_subpath "tools/$NODE_ARCH/busybox")"
+        if [ -f "$busybox_candidate" ]; then
             busybox_bin="$(resolve_static_busybox "$NODE_ARCH")" || return 1
         fi
         printf '      rise_deps_archive: %s\n' "$(json_quote "$archive")"

@@ -513,6 +513,18 @@ print_delivery_summary
         self.assertTrue(all('/tmp/rise-tools/curl' in a for a in sv.argvs))
         self.assertTrue(all('wget' not in a for a in sv.argvs))
 
+        # BusyBox staging uses resolve_asset_subpath (not legacy $ROOT/tools),
+        # cluster_verify bundles NSS siblings for glibc <= 2.33, and mixed-arch downgrades cross-node.
+        artifact_sh = (ROOT / 'lib' / 'artifact.sh').read_text(encoding='utf-8')
+        self.assertIn('resolve_asset_subpath "tools/$NODE_ARCH/busybox"', artifact_sh)
+        self.assertNotIn('[ -f "$ROOT/tools/$NODE_ARCH/busybox" ]', artifact_sh)
+        cv_py = (ROOT / 'lib' / 'cluster_verify.py').read_text(encoding='utf-8')
+        self.assertIn('libnss_files.so.2', cv_py)
+        self.assertIn('libnss_dns.so.2', cv_py)
+        cv_sh = (ROOT / 'lib' / 'cluster-verify.sh').read_text(encoding='utf-8')
+        self.assertIn('k8s_arch_count', cv_sh)
+        self.assertIn('verify_mode=selected-node', cv_sh)
+
         # P1-6 & P2-3: component_choose_playbook on redeploy-run, DECLARED_COMPONENTS preservation, post-verify refresh
         comp_sh = (ROOT / 'lib' / 'components.sh').read_text(encoding='utf-8')
         self.assertIn('stage:-', comp_sh)

@@ -427,6 +427,20 @@ class Acceptance:
             require(path.is_file() and elf_info(path)[0] == arch, 'Runtime library architecture differs')
             require(path.name not in files or files[path.name].resolve() == path.resolve(), 'Conflicting bundle filename')
             files[path.name] = path
+        # On glibc <= 2.33 hosts (e.g., Ubuntu 20.04, Kylin V10, CentOS 7), NSS modules
+        # are dlopen()'d at runtime and omitted from `ldd curl`. Include matching siblings
+        # next to libc.so.6 so DNS resolution inside probe containers stays self-contained.
+        libc_path = files.get('libc.so.6')
+        if libc_path:
+            libc_dirs = list(dict.fromkeys([libc_path.parent, libc_path.resolve().parent]))
+            for nss_name in ('libnss_files.so.2', 'libnss_dns.so.2', 'libresolv.so.2'):
+                if nss_name in files:
+                    continue
+                for d in libc_dirs:
+                    cand = d / nss_name
+                    if cand.is_file() and elf_info(cand)[0] == arch:
+                        files[nss_name] = cand
+                        break
         self.loader = Path(interpreter).name
         require(self.loader in files, 'ELF loader absent from verified curl dependency set')
         archive = io.BytesIO()

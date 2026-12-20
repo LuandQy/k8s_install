@@ -29,6 +29,12 @@ cluster_verify() {
     else
         api_ips_json=$(jq -nc --arg ip "${ENDPOINT_ADDRESS:-$NODE_INTERNAL}" '[$ip]')
     fi
+    local verify_mode="${CLUSTER_VERIFY_MODE:-selected-node}" k8s_arch_count=1
+    k8s_arch_count=$(jq -r '[.[] | select((.roles | index("control_plane") != null) or (.roles | index("worker") != null)) | .arch] | unique | length' "$RUN_DIR/cluster-verify-nodes.json")
+    if [ "$verify_mode" = cross-node ] && [ "${k8s_arch_count:-1}" -gt 1 ]; then
+        log_warn "检测到异构多架构 K8s 节点（共 ${k8s_arch_count} 种架构），cross-node 工具包跨架构传输暂不支持，已自动降级为 selected-node 模式"
+        verify_mode=selected-node
+    fi
     jq -n --slurpfile nodes "$RUN_DIR/cluster-verify-nodes.json" \
         --arg cluster "$CLUSTER_NAME" --arg version "$KUBE_VERSION" --arg api "$K8S_DOMAIN" \
         --arg api_ip "${ENDPOINT_ADDRESS:-$NODE_INTERNAL}" --argjson api_ips "$api_ips_json" \
@@ -38,7 +44,7 @@ cluster_verify() {
         --arg tls_mode "${REGISTRY_TLS_MODE:-custom-ca}" --argjson plain_http "${HARBOR_HTTP:-false}" \
         --argjson skip_tls "${REGISTRY_SKIP_TLS_VERIFY:-false}" \
         --argjson storage "$LOCAL_STORAGE" --arg local_path "$LOCAL_PATH" \
-        --arg verification_mode "${CLUSTER_VERIFY_MODE:-selected-node}" \
+        --arg verification_mode "$verify_mode" \
         --arg fingerprint "$(cat "$WF_DIR/fingerprint")" \
         '{schema:1,cluster:$cluster,version:$version,nodes:$nodes[0],api:{host:$api,port:$api_port,ip:$api_ip,ips:$api_ips,type:$endpoint_type},harbor:{mode:$registry_mode,host:$harbor,port:$harbor_port,ip:$harbor_ip,authority:$authority,tls_mode:$tls_mode,plain_http:$plain_http,skip_tls_verify:$skip_tls},storage:{enabled:$storage,path:$local_path},verification:{mode:$verification_mode},fingerprint:$fingerprint}' > "$base"
     # Receipt checks and image selection finish before any node or cluster mutation.
@@ -66,7 +72,7 @@ cd "$1"
 printf '%s  cluster_verify.py\n%s  config.json\n%s  harbor-ca.pem\n' "$2" "$3" "$4" | sha256sum -c - >&2
 exec python3 ./cluster_verify.py run --config ./config.json --output-dir "$1"
 EOF
-    log "功能验收模式=${CLUSTER_VERIFY_MODE:-selected-node}（执行节点=${NODE_NAME}；LocalPV PVC=${LOCAL_STORAGE}）；HA 演练需另行测试。节点证据: $remote"
+    log "功能验收模式=${verify_mode}（执行节点=${NODE_NAME}；LocalPV PVC=${LOCAL_STORAGE}）；HA 演练需另行测试。节点证据: $remote"
     log "功能验收内容：① CoreDNS 与 API 域名解析 ② API Server TLS 证书与错误 CA 拒连 ③ 镜像仓库连通/TLS ④ Service ClusterIP/FQDN 转发 ⑤ LocalPV PVC 写入与重建持久化(若开启) ⑥ 跨节点全对连通(仅 cross-node) ⑦ 临时资源按 UID 清理与内核 I/O 守卫"
     node_run "$RUN_DIR/cluster-verify-execute.sh" "$remote" \
         "$(sha256_file "$ROOT/lib/cluster_verify.py")" "$(sha256_file "$RUN_DIR/cluster-verify-config.json")" "$(sha256_file "$ca")" \
