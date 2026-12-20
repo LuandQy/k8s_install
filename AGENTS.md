@@ -49,7 +49,7 @@
   2. **能否从结构上消灭竞态与对称性漏改**：受管目录、软链、drop-in、hosts 标记统一收口到单一声明式清单 `configs/managed-resources.json`（创建/核验/清理/回归四端共读）；避免多执行器共享同一会被删建的临时路径；运行态占用优先由进程锁推导，减少易残留的静态占位文件。
   3. **校验是否直接断言业务结果而非内部过程符号**：例如 NTP 验收直接校验 `chronyc -n -c tracking` 的参考源 IP、时钟偏移阈值与 Leap Normal，而非依赖 `chronyc sources` 瞬态 `^*` 文本符号。
 
-### 历史 6 类根因与当前治理边界
+### 历史 7 类根因与当前治理边界
 
 | 根因类别 | 第一性原理约束 | 当前状态与后续演进边界 |
 | :--- | :--- | :--- |
@@ -57,6 +57,7 @@
 | 照搬公网/单发行版假设 | 离线内网按内网参数与自包含工具链设计，校验盯最终结果 | **已根治**：NTP `minpoll 4 maxpoll 6` + `tracking`、`curl --noproxy '*'`、随包 `curl`+NSS、`resolve_asset_subpath` |
 | 结构化数据走错传参通道 | CLI `--set` 只传简单标量，结构化/含逗号数据走 YAML/JSON | **已根治**：`lib/managed_resources.py --inject-yaml` + 单测禁 `--set "rise.managed_` |
 | 人工慢节奏掩盖竞态 | 发版前由机器无人值守全自动跑完 A→E 并做宿主机断言 | **已根治**：`tools/e2e-regression.py` |
+| 生产者写入与消费者就绪竞态 | 制品先写入 staging 目录再原子 `mv`，校验完成后才发布 `.ready` 信号，禁止轮询目标可执行文件 | **已根治**：`lib/cluster_verify.py`（staging 原子切换 + `.ready` 哨兵）+ 全仓清扫 `until test` |
 | 多执行器共享可删建目录 | 避免同机并发执行器共享并 `rm -rf` 同一临时目录 | **已止血（`flock`）**：若未来升级 KubeKey 再遇同类问题，改为按 host 隔离或只清子目录 |
 | 静态占位代替运行态真值 | 运行态占用由进程锁推导，持久化状态收口到单一状态机 | **局部止血（剩余结构债）**：现靠 `clear-expansion` 与 `reset --all` 释放 claim；留待后续大版本统一收口 Python 控制面 |
 

@@ -396,7 +396,7 @@ class Acceptance:
             metadata['labels']['rise.io/verification-server'] = 'primary' if name in ('server-a', 'server-b') else name
         command = ['sh', '-ec', 'exec sleep 36000']
         if server:
-            command = ['sh', '-ec', 'until test -x /tmp/rise-tools/busybox; do sleep 1; done; exec /tmp/rise-tools/busybox httpd -f -p 8080 -h /work']
+            command = ['sh', '-ec', 'until test -f /tmp/rise-tools/.ready; do sleep 1; done; exec /tmp/rise-tools/busybox httpd -f -p 8080 -h /work']
         return {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': metadata, 'spec': {
             'automountServiceAccountToken': False, 'restartPolicy': 'Never',
             'nodeSelector': {'kubernetes.io/hostname': node['name']},
@@ -456,7 +456,10 @@ class Acceptance:
         self.bundle_bytes = archive.getvalue()
 
     def transfer(self, name):
-        self.execute(name, ['sh', '-ec', 'umask 077; test ! -e /tmp/rise-tools; mkdir /tmp/rise-tools; tar -xf - -C /tmp/rise-tools'], input=self.bundle_bytes, timeout=90)
+        # Extract into a staging dir and atomically rename before verifying,
+        # then publish .ready only after SHA256 + loader/curl checks pass.
+        # Avoids ETXTBSY (exit 126) when server Pod polls for busybox during tar extraction.
+        self.execute(name, ['sh', '-ec', 'umask 077; test ! -e /tmp/rise-tools && test ! -e /tmp/rise-tools.staging; mkdir /tmp/rise-tools.staging; tar -xf - -C /tmp/rise-tools.staging && mv /tmp/rise-tools.staging /tmp/rise-tools'], input=self.bundle_bytes, timeout=90)
         checks = ''.join(x['sha256'] + '  /tmp/rise-tools/' + x['name'] + '\n' for x in self.bundle_manifest)
         self.execute(name, ['sha256sum', '-c', '-'], input=checks)
         command = ['env', '-i', 'PATH=/usr/bin:/bin', 'HOME=/tmp', 'LC_ALL=C', '/tmp/rise-tools/' + self.loader, '--library-path', '/tmp/rise-tools']
@@ -464,6 +467,7 @@ class Acceptance:
         libraries = re.findall(r'=>\s+(/[^\s()]+)', listed)
         require(libraries and all(Path(p).parent == Path('/tmp/rise-tools') and Path(p).name in {x['name'] for x in self.bundle_manifest} for p in libraries), 'curl loaded a library outside the verified bundle')
         self.execute(name, command + ['/tmp/rise-tools/curl', '--disable', '--version'])
+        self.execute(name, ['sh', '-ec', 'umask 077; : > /tmp/rise-tools/.ready'])
 
     def curl(self, name, url, ca=None, check=True, insecure=False, write_code=False):
         cmd = ['env', '-i', 'PATH=/usr/bin:/bin', 'HOME=/tmp', 'LC_ALL=C', '/tmp/rise-tools/' + self.loader,

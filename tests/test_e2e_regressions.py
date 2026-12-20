@@ -905,6 +905,14 @@ print_delivery_summary
         mr.inject_yaml(cfg_plain, manifest)
         self.assertEqual(txt_plain, cfg_plain.read_text(encoding='utf-8'))
 
+        # 5) cluster_verify.py must stage + atomically rename and publish .ready after verification (prevents ETXTBSY)
+        cv_py = (ROOT / 'lib' / 'cluster_verify.py').read_text(encoding='utf-8')
+        self.assertIn('/tmp/rise-tools.staging', cv_py)
+        self.assertIn('mv /tmp/rise-tools.staging /tmp/rise-tools', cv_py)
+        self.assertIn('until test -f /tmp/rise-tools/.ready', cv_py)
+        self.assertIn(': > /tmp/rise-tools/.ready', cv_py)
+        self.assertNotIn('until test -x /tmp/rise-tools/busybox', cv_py)
+
 
 if __name__ == '__main__':
     unittest.main()
