@@ -368,6 +368,63 @@ class StateMachineContractTests(unittest.TestCase):
         self.assertIn('*.state.json)', status_sh)
         self.assertIn('lock-status', status_sh)
 
+        resume_sh = (ROOT / 'lib' / 'resume.sh').read_text(encoding='utf-8')
+        self.assertIn('state_store_sync op-finish', resume_sh)
+
+    def test_phase3_cross_process_flock_sigkill_and_crash_recovery(self):
+        sys.path.insert(0, str(ROOT / 'lib'))
+        import state_store
+
+        with tempfile.TemporaryDirectory(prefix='rise-flock-crash-') as td:
+            state_dir = Path(td) / 'demo' / 'state'
+            holder_code = (
+                f"import sys, time; sys.path.insert(0, {str(ROOT / 'lib')!r}); "
+                f"import state_store; "
+                f"lock = state_store.ClusterLock({str(state_dir)!r}).acquire(); "
+                f"state_store.record_op_start({str(state_dir)!r}, 'demo', 'all', 'proc-1', 'sha1', 'all'); "
+                f"print('LOCKED', flush=True); "
+                f"time.sleep(30)"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, '-c', holder_code],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                line = proc.stdout.readline().strip()
+                self.assertEqual(line, 'LOCKED')
+                # While child holds flock, parent sees live lock and rejects submit & clear
+                self.assertTrue(state_store.is_cluster_locked(state_dir))
+                with self.assertRaises(state_store.StateError) as err_busy:
+                    state_store.check_submit_admission(state_dir, 'prepare', 'sha1')
+                self.assertEqual(err_busy.exception.code, 'job_busy')
+                with self.assertRaises(state_store.StateError) as err_clear:
+                    state_store.clear_abandoned_state(state_dir)
+                self.assertEqual(err_clear.exception.code, 'job_busy')
+
+                # Simulate hard crash (SIGKILL): kernel releases flock, active_op remains on disk
+                proc.kill()
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
+            self.assertFalse(state_store.is_cluster_locked(state_dir))
+            # Dangling active_op without lock is treated as interrupted (blocks silent overwrite)
+            with self.assertRaises(state_store.StateError) as err_claimed:
+                state_store.check_submit_admission(state_dir, 'prepare', 'sha1')
+            self.assertEqual(err_claimed.exception.code, 'cluster_claimed')
+
+            # Explicit clear_abandoned_state unblocks fresh deployment
+            cleared = state_store.clear_abandoned_state(state_dir)
+            self.assertTrue(cleared['cleared_state'])
+            adm = state_store.check_submit_admission(state_dir, 'all', 'sha-fresh')
+            self.assertEqual(adm, {'is_continuation': False, 'reset_access_wf': False})
+
 
 if __name__ == '__main__':
     unittest.main()

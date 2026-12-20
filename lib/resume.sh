@@ -126,6 +126,13 @@ resume_capture_exit() {
     local result=$?
     trap - EXIT
     if [ -d "$WORK_DIR/pki" ]; then resume_pki > "$RECEIPT/pki.sha256.tmp" && mv "$RECEIPT/pki.sha256.tmp" "$RECEIPT/pki.sha256"; fi
-    if [ "$(cat "$RECEIPT/status")" != complete ]; then printf 'interrupted\n' > "$RECEIPT/status"; fi
+    if [ "$(cat "$RECEIPT/status")" != complete ]; then
+        printf 'interrupted\n' > "$RECEIPT/status"
+        if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
+            local _ss_stage="${stage:-install}"
+            [ "$_ss_stage" != redeploy-run ] || _ss_stage=redeploy
+            state_store_sync op-finish --state-dir "$STATE_DIR" --state interrupted --stage "$_ss_stage" --cluster "${CLUSTER_NAME:-}" --job-id "cli-$$"
+        fi
+    fi
     exit "$result"
 }
