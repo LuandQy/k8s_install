@@ -801,6 +801,49 @@ print_delivery_summary
         self.assertIn('cp "$WF_DIR/identity.json" "$saved_run/access.json"', post_verify)
         self.assertIn('workflow_write services-init succeeded', post_verify)
 
+    def test_e2e_regression_script_dry_run_and_builders(self):
+        import importlib.util
+        import subprocess
+
+        script = ROOT / 'tools' / 'e2e-regression.py'
+        self.assertTrue(script.is_file())
+        res = subprocess.run(
+            [sys.executable, str(script), '--dry-run'],
+            capture_output=True, text=True, check=True,
+        )
+        dry = json.loads(res.stdout)
+        self.assertEqual(dry['mode'], 'dry-run')
+        self.assertEqual(dry['scenarios'], ['A', 'B', 'C', 'D', 'E'])
+        self.assertEqual(dry['nodes'], ['node1', 'node2', 'node3', 'node4'])
+
+        spec = importlib.util.spec_from_file_location('rise_e2e_regression', str(script))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        schema_resp = {
+            'default_config': config_model.default_config(),
+            'suggestions': {'artifact_file': {'value': '/data/assets/kubekey'}},
+        }
+        topo = mod.load_topology('')
+
+        cfg_a = config_model.normalize_config(mod.build_scenario_a_config(schema_resp, topo))
+        self.assertEqual(cfg_a['settings']['COMPONENTS'], 'all')
+        self.assertEqual(cfg_a['settings']['ENDPOINT_TYPE'], 'kube-vip')
+        self.assertEqual(cfg_a['settings']['REGISTRY_MODE'], 'ha-harbor')
+        self.assertEqual(len(cfg_a['nodes']), 3)
+
+        cfg_d = config_model.normalize_config(mod.build_scenario_d_single_config(schema_resp, topo))
+        self.assertEqual(cfg_d['settings']['COMPONENTS'], 'all')
+        self.assertEqual(cfg_d['settings']['ENDPOINT_TYPE'], 'local')
+        self.assertEqual(cfg_d['settings']['REGISTRY_MODE'], 'harbor')
+        self.assertEqual(len(cfg_d['nodes']), 1)
+
+        cfg_e = config_model.normalize_config(mod.build_scenario_e_harbor_config(schema_resp, topo))
+        self.assertEqual(cfg_e['settings']['COMPONENTS'], 'harbor')
+        self.assertEqual(cfg_e['settings']['REGISTRY_MODE'], 'harbor')
+        self.assertEqual(cfg_e['settings']['NFS_MODE'], 'none')
+        self.assertEqual(len(cfg_e['nodes']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
