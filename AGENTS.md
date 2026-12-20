@@ -23,7 +23,7 @@
 - **搜索禁区**：严禁对仓库根目录做无范围全文搜索（`assets/` 约 9.2 GB 会导致超时）；所有 `grep`/检索限定在 `deploy.sh`、`lib/`、`web/`、`kk-project/`、`tools/`、`tests/`。
 - **职责分层**：
   - `deploy.sh` / `reset.sh` / `redeploy.sh` / `scale-worker.sh`：CLI 路由与安全门禁。
-  - `lib/workflow.sh` / `lib/common.sh` / `lib/*.sh`：阶段状态机、运行时权限自愈与共享基础函数。
+  - `lib/state_store.py` / `lib/workflow.sh` / `lib/common.sh` / `lib/*.sh`：单一集群状态存储（`<state_dir>.state.json` + `<state_dir>.lock`）、阶段状态机、运行时权限自愈与共享基础函数。
   - `kk-project/`：KubeKey 编排与最小上游补丁（升级 KubeKey v4.x 时按 `tests/test_static_hygiene.py` 顶部清单重打）。
   - `web/server.py` / `web/execution.py` / `web/static/`：Web API、内置执行器与 Vercel Geist 浅色工作台（禁止 HTML/JS 内联 `style="..."`）。
   - `extensions/`：可插拔前置扩展；`tools/`：开发自检与发版打包工具。
@@ -59,7 +59,7 @@
 | 人工慢节奏掩盖竞态 | 发版前由机器无人值守全自动跑完 A→E 并做宿主机断言 | **已根治**：`tools/e2e-regression.py` |
 | 生产者写入与消费者就绪竞态 | 制品先写入 staging 目录再原子 `mv`，校验完成后才发布 `.ready` 信号，禁止轮询目标可执行文件 | **已根治**：`lib/cluster_verify.py`（staging 原子切换 + `.ready` 哨兵）+ 全仓清扫 `until test` |
 | 多执行器共享可删建目录 | 避免同机并发执行器共享并 `rm -rf` 同一临时目录 | **已止血（`flock`）**：若未来升级 KubeKey 再遇同类问题，改为按 host 隔离或只清子目录 |
-| 静态占位代替运行态真值 | 运行态占用由进程锁推导，持久化状态收口到单一状态机 | **局部止血（剩余结构债）**：现靠 `clear-expansion` 与 `reset --all` 释放 claim；留待后续大版本统一收口 Python 控制面 |
+| 静态占位代替运行态真值 | 运行态占用由进程锁推导，持久化状态收口到单一状态机 | **已根治**：`lib/state_store.py` 统一 `<state_dir>.state.json` 与共享集群 `<state_dir>.lock`（`cluster_lock` + `RISE_CLUSTER_LOCK_HELD`），已删除 `claims/` 并完成 4 节点真实浏览器 A→E 实机回归 |
 
 ## 6. 收尾自检清单（Definition of Done）
 

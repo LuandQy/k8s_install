@@ -41,7 +41,7 @@ delivery-v4.0.10/
 ├── extensions/                      # 可插拔前置扩展目录（按 plugin.json 注册 GPU/硬件检查/运行时等独立扩展）
 │   └── env-check/                   # 内置只读示例插件：在 deps 后调用 env_check.sh 执行硬件深度检查
 ├── kk-project/                      # KubeKey Playbooks 与 Rise 自定义 Roles
-├── lib/                             # Shell/Python 核心编排、资产路径解析（assets_path.py）、离线目录仓库管理（artifact-store.py）、扩展加载（extensions.sh）、OCI 预加载（oci_preload.py）、OS 映射（os-deps.py）与无依赖密码 SSH（ssh-pass.py）
+├── lib/                             # Shell/Python 核心编排、统一状态存储（state_store.py）、资产路径解析（assets_path.py）、离线目录仓库管理（artifact-store.py）、扩展加载（extensions.sh）、OCI 预加载（oci_preload.py）、OS 映射（os-deps.py）与无依赖密码 SSH（ssh-pass.py）
 ├── node_scripts/                    # 节点只读探查、密钥校验、验收与补全脚本
 ├── web/                             # 本地三步 Web 工作台（不依赖外部 npm/CDN）
 ├── licenses/                        # 随包第三方开源许可文本
@@ -49,7 +49,7 @@ delivery-v4.0.10/
 └── runtime/                         # 运行态统一目录（运行期自动生成，不入发布包）
     ├── cli/                         # CLI 运行产物（支持 RISE_RUNS_DIR / STATE_DIR 覆盖，兼容历史 logs/、state/）
     │   ├── <CLUSTER_NAME>/
-    │   │   ├── state                # 集群状态目录（含同级 state.workflow / state.deployment 等）
+    │   │   ├── state                # 集群状态目录（含同级 state.state.json / state.lock / state.workflow / state.deployment 等）
     │   │   ├── runs/                # 每次运行日志、渲染配置与验收证据
     │   │   └── ledger/              # 最新交付台账发布目录
     │   ├── extensions/              # 无 RUN_DIR 时的前置扩展默认日志目录
@@ -60,6 +60,7 @@ delivery-v4.0.10/
 
 ### 关键工程架构说明
 
+- **单一集群状态源与共享进程锁**：Web 与 CLI 共用 [lib/state_store.py](lib/state_store.py) 维护每个集群唯一的 `<state_dir>.state.json`（记录操作生命周期与阶段状态）和 `<state_dir>.lock`（进程级非阻塞 `flock` 互斥，父子进程通过 `RISE_CLUSTER_LOCK_HELD` 避免自锁，进程异常退出时由内核自动释放锁），彻底取消旧版 Web 静态 `claims/` 占位文件；`deploy.sh status` 与 Web 受管集群面板直接读取同一状态与锁真值。
 - **冷资产统一隔离与热代码极速迭代**：全部大体积离线制品（`assets/artifact/`）、OS 精简包（`assets/deps/`）与静态工具（`assets/tools/<arch>/`）统一归口至 `assets/`。默认直接读取当前发布包下 `./assets`，也支持通过环境变量 `RISE_ASSETS_DIR=/data/rise-assets`、入口参数 `--assets-dir` 或软链接指向外部共用资产目录，路径由 [lib/assets_path.py](lib/assets_path.py) 统一解析；迭代版本仅需通过 `tools/pack-release.sh --mode app` 打包约 1 至 2 MB 热代码。
 - **目录化零解压离线制品与按需校验**：`assets/artifact/kubekey/` 直接维护解压后的二进制、Chart 与 CAS OCI 镜像目录。[lib/artifact.sh](lib/artifact.sh) 与 [lib/artifact-store.py](lib/artifact-store.py) 保留 KubeKey 离线镜像制品摘要校验（「根 `SHA256SUMS` + 本次命中的二进制/Chart/OCI blobs」按需毫秒级校验，免整包哈希）并把 `WORK_DIR/kubekey` 软链接到只读制品目录；同时精简去掉代码与 OS 依赖层的冗余 SHA256 清单维护开销。
 - **Harbor 与 Kubernetes 并行编排 + 本地 OCI 预加载**：在节点、组件角色、SSH 密钥认证和基础服务满足条件时，[lib/workflow.sh](lib/workflow.sh) 通过 [rise_pki.yaml](kk-project/playbooks/rise_pki.yaml) 一次性预生成共享 Root CA/TLS 证书链，随后并行执行「Harbor 安装 + 建库 + 推包」与「基于 [lib/oci_preload.py](lib/oci_preload.py) 生成无压缩 OCI 镜像 tar 并直接在节点 `containerd`（`k8s.io` 命名空间）热导入拉起 Kubernetes」，汇合屏障后执行 Harbor CA 同步、[rise_verify.yaml](kk-project/playbooks/rise_verify.yaml) 实时拉取校验与跨节点集群功能验收。
