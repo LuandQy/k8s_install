@@ -66,12 +66,25 @@ chmod 0755 "$conf_dir"
 tmp_conf="$(mktemp "${conf_file}.XXXXXX")"
 trap 'rm -f -- "$tmp_conf"' EXIT
 cat <<'EOF' > "$tmp_conf"
+# rise-managed:nerdctl
 namespace      = "k8s.io"
 cgroup_manager = "systemd"
 hosts_dir      = ["/etc/containerd/certs.d", "/etc/docker/certs.d"]
 EOF
-chmod 0644 "$tmp_conf"
-mv -f "$tmp_conf" "$conf_file"
-trap - EXIT
+if [ -f "$conf_file" ] && cmp -s "$tmp_conf" "$conf_file"; then
+    rm -f -- "$tmp_conf"
+    trap - EXIT
+else
+    if [ -f "$conf_file" ] && ! grep -q '^# rise-managed:' "$conf_file"; then
+        backup="${conf_file}.before-rise"
+        if [ ! -e "$backup" ]; then
+            cp -p "$conf_file" "$backup"
+            printf '[INFO] 已备份原 %s 至 %s\n' "$conf_file" "$backup" >&2
+        fi
+    fi
+    chmod 0644 "$tmp_conf"
+    mv -f "$tmp_conf" "$conf_file"
+    trap - EXIT
+fi
 
 echo "[OK] nerdctl (${arch}) 与 ${conf_file} 已就绪"

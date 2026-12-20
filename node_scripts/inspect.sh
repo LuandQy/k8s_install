@@ -104,14 +104,69 @@ else
     echo 'RISE_CONFLICT=无法检查端口:缺少ss'
 fi
 if [ "${2:-0}" = 1 ]; then
+    nfs_target="${4:-}"
+    while [[ "$nfs_target" == */ ]] && [ "$nfs_target" != / ]; do nfs_target="${nfs_target%/}"; done
+    nfs_clients="${8:-}"
     shopt -s nullglob
     for file in /etc/exports /etc/exports.d/*.exports; do
         [ -f "$file" ] || continue
         if [ "$file" = "/etc/exports.d/rise-${5:-}.exports" ] && grep -qxF "# rise-managed:${5:-}" "$file"; then continue; fi
-        if awk -v path="${4:-}" '$0 !~ /^[[:space:]]*#/ && $1==path {found=1} END {exit !found}' "$file"; then
-            echo 'RISE_CONFLICT=目标NFS路径已有非受管导出配置，请改为 existing'
+        if awk -v path="$nfs_target" '$0 !~ /^[[:space:]]*#/ && NF >= 1 {ep=$1; sub(/\/+$/, "", ep); if (ep=="") ep="/"; if (ep==path) found=1} END {exit !found}' "$file"; then
+            if grep -q '^# rise-managed:' "$file"; then
+                printf 'RISE_INFO=目标NFS路径已有旧集群受管导出配置(%s)，部署时将自动接管更新\n' "$file"
+            elif awk -v path="$nfs_target" -v clients="$nfs_clients" '
+                $0 !~ /^[[:space:]]*#/ && NF >= 2 {
+                    sub(/#.*/, "")
+                    ep = $1; sub(/\/+$/, "", ep); if (ep == "") ep = "/"
+                    if (ep != path) next
+                    for (i = 2; i <= NF; i++) {
+                        p = index($i, "(")
+                        if (p <= 1) continue
+                        cl = substr($i, 1, p - 1)
+                        opts = substr($i, p + 1); sub(/\).*$/, "", opts)
+                        n = split(opts, arr, ",")
+                        rw = 0; nrs = 0
+                        for (j = 1; j <= n; j++) {
+                            if (arr[j] == "rw") rw = 1
+                            if (arr[j] == "no_root_squash") nrs = 1
+                        }
+                        if (rw && nrs) ok[cl] = 1
+                    }
+                }
+                END {
+                    m = split(clients, req, /[[:space:]]+/)
+                    checked = 0
+                    for (k = 1; k <= m; k++) {
+                        if (req[k] == "") continue
+                        checked = 1
+                        if (!ok[req[k]] && !ok["*"]) exit 1
+                    }
+                    if (!checked && !ok["*"]) exit 1
+                    exit 0
+                }
+            ' "$file"; then
+                printf 'RISE_INFO=目标NFS路径已有兼容现场导出配置(%s)，部署时将跳过覆盖 exports\n' "$file"
+            else
+                echo 'RISE_CONFLICT=目标NFS路径已有非受管导出配置，请改为 existing'
+            fi
         fi
     done
+fi
+chrony_cfg=/etc/chrony.conf
+if [ -d /etc/chrony ] && [ -f /etc/chrony/chrony.conf ]; then chrony_cfg=/etc/chrony/chrony.conf; fi
+if [ -f "$chrony_cfg" ]; then
+    if grep -q '^# rise-managed:' "$chrony_cfg"; then
+        chrony_owner="$(sed -n 's/^# rise-managed://p' "$chrony_cfg" | head -n 1)"
+        printf 'RISE_NTP_STATUS=managed:%s\n' "$chrony_owner"
+    elif command -v chronyc >/dev/null 2>&1; then
+        chrony_track="$(chronyc -n -c tracking 2>/dev/null || true)"
+        chrony_synced="$(printf '%s\n' "$chrony_track" | awk -F, 'NR==1 && NF==14 && $14=="Normal" && $1!="00000000" && $1!="7F7F0101" && ($3+0)>0 && ($3+0)<16 {print ($2 != "" ? $2 : $1) ":" $3}')"
+        if [ -n "$chrony_synced" ]; then
+            printf 'RISE_NTP_STATUS=unmanaged:synced:%s\n' "$chrony_synced"
+        else
+            printf 'RISE_NTP_STATUS=unmanaged:unsynced\n'
+        fi
+    fi
 fi
 echo 'RISE_ROUTES_BEGIN'
 ip -j -4 route show

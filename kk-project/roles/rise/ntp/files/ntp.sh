@@ -80,6 +80,11 @@ if [ "$kind" != existing ]; then
         elif [ -f "$config" ]; then
             backup="${config}.before-rise-${cluster}"
             [ -e "$backup" ] || cp -p "$config" "$backup"
+            cur_unmanaged_track=$(chronyc -n -c tracking 2>/dev/null || true)
+            cur_unmanaged_ref=$(printf '%s\n' "$cur_unmanaged_track" | awk -F, 'NR==1 && NF==14 && $14=="Normal" && $1!="00000000" && $1!="7F7F0101" && ($3+0)>0 && ($3+0)<16 {print ($2 != "" ? $2 : $1) " (stratum=" $3 ")"}')
+            if [ -n "$cur_unmanaged_ref" ]; then
+                printf '[WARN] 检测到节点已有非受管 chrony 配置且当前已同步至时间源 %s；原配置已备份至 %s，如需保留现场时间源请改用 NTP_MODE=existing\n' "$cur_unmanaged_ref" "$backup" >&2
+            fi
         fi
         if ! cmp -s "$config" "$tmp"; then
             chmod 644 "$tmp"; mv "$tmp" "$config"

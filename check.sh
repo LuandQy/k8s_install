@@ -77,8 +77,12 @@ check_one() {
     mkdir "$dir"
     check_phase 1 'SSH/sudo 与系统、磁盘、运行时信息采集'
     if has_role registry; then rport="$HARBOR_PORT"; fi
-    if [ "$COMPONENTS" != harbor ] && [ "$NFS_MODE" = new ] && [ "$NFS_NODE" = "$NODE_NAME" ]; then nfs=1; fi
-    node_run "$ROOT/node_scripts/inspect.sh" "$rport" "$nfs" "$ENDPOINT_PORT" "$NFS_PATH" "$CLUSTER_NAME" "$COMPONENTS" "$NODE_ROLES" > "$dir/identity.log"
+    local nfs_clients=''
+    if [ "$COMPONENTS" != harbor ] && [ "$NFS_MODE" = new ] && [ "$NFS_NODE" = "$NODE_NAME" ]; then
+        nfs=1
+        nfs_clients="$(awk -F'|' 'NF>=3 && $3!="" {printf "%s ", $3}' < <(node_lines))${POD_CIDR:-}"
+    fi
+    node_run "$ROOT/node_scripts/inspect.sh" "$rport" "$nfs" "$ENDPOINT_PORT" "$NFS_PATH" "$CLUSTER_NAME" "$COMPONENTS" "$NODE_ROLES" "$nfs_clients" > "$dir/identity.log"
     check_phase 2 '校验磁盘、挂载、路由及网卡报告格式'
     for key in BLOCKS MOUNTS ROUTES LINKS; do
         section_json "$key" "$dir/identity.log" > "$dir/$key.json"

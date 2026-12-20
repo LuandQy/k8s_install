@@ -479,6 +479,105 @@ class NerdctlHostsInspectNfsTests(TempMixin, unittest.TestCase):
         self.assertNotEqual(fail_res.returncode, 0)
         self.assertEqual(list(tmpdir.iterdir()), [])
 
+    def test_nfs_adopts_old_managed_skips_compat_site_and_nerdctl_backs_up_unmanaged(self):
+        tmp = self.make_workdir('rise-nfs-adopt-')
+        dest_root = tmp / 'rootfs'
+        etc_dir = dest_root / 'etc'
+        exports_d = etc_dir / 'exports.d'
+        exports_d.mkdir(parents=True)
+        (etc_dir / 'os-release').write_text('ID=ubuntu\nVERSION_ID="24.04"\n', encoding='utf-8')
+        (etc_dir / 'exports').write_text('', encoding='utf-8')
+
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        write_exec(bin_dir / 'exportfs', 'echo "ok"\n')
+        write_exec(bin_dir / 'systemctl', 'exit 0\n')
+        write_exec(bin_dir / 'chown', 'exit 0\n')
+
+        nfs_path = tmp / 'srv' / 'nfs-data'
+        nfs_path.mkdir(parents=True)
+        nfs_path.chmod(0o777)
+        uid, gid = str(os.getuid()), str(os.getgid())
+        env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'NFS_DEST_ROOT': str(dest_root), 'TMPDIR': str(tmp)}
+
+        # 1) Old # rise-managed:<old-cluster> export for same path is adopted and superseded file removed.
+        old_cfg = exports_d / 'rise-oldcluster.exports'
+        old_cfg.write_text(f'# rise-managed:oldcluster\n{nfs_path} 10.0.0.10(rw,sync,no_root_squash)\n', encoding='utf-8')
+        adopt_res = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nfs-server' / 'files' / 'nfs-server.sh'),
+             str(nfs_path), '10.0.0.11 10.0.0.12', 'newcluster', uid, gid, 'apply', 'models'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(adopt_res.returncode, 0, msg=adopt_res.stderr + adopt_res.stdout)
+        self.assertIn('检测到旧集群的 NFS 受管导出配置', adopt_res.stderr)
+        self.assertFalse(old_cfg.exists(), 'superseded old rise-managed exports must be removed')
+        new_cfg = exports_d / 'rise-newcluster.exports'
+        self.assertTrue(new_cfg.is_file())
+        self.assertIn('# rise-managed:newcluster', new_cfg.read_text(encoding='utf-8'))
+
+        # Verify passes immediately after adoption.
+        verify_adopt = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nfs-server' / 'files' / 'nfs-server.sh'),
+             str(nfs_path), '10.0.0.11 10.0.0.12', 'newcluster', uid, gid, 'verify', 'models'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(verify_adopt.returncode, 0, msg=verify_adopt.stderr + verify_adopt.stdout)
+
+        # 2) Compatible non-managed /etc/exports (rw + no_root_squash covering all clients) skips overwrite on apply & verify.
+        new_cfg.unlink()
+        site_line = f'{nfs_path} 10.0.0.11(rw,sync,no_root_squash) 10.0.0.12(rw,sync,no_root_squash)\n'
+        (etc_dir / 'exports').write_text(site_line, encoding='utf-8')
+        compat_apply = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nfs-server' / 'files' / 'nfs-server.sh'),
+             str(nfs_path), '10.0.0.11 10.0.0.12', 'newcluster', uid, gid, 'apply', 'models,nfs-data'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(compat_apply.returncode, 0, msg=compat_apply.stderr + compat_apply.stdout)
+        self.assertIn('已有兼容现场导出配置', compat_apply.stderr)
+        self.assertFalse(new_cfg.exists(), 'must not write duplicate managed exports when reusing compatible site export')
+        self.assertEqual((etc_dir / 'exports').read_text(encoding='utf-8'), site_line)
+        self.assertTrue((nfs_path / 'nfs-data').is_dir())
+
+        compat_verify = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nfs-server' / 'files' / 'nfs-server.sh'),
+             str(nfs_path), '10.0.0.11 10.0.0.12', 'newcluster', uid, gid, 'verify', 'models,nfs-data'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(compat_verify.returncode, 0, msg=compat_verify.stderr + compat_verify.stdout)
+
+        # Missing one required client IP in site export must still hard-block.
+        missing_client = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nfs-server' / 'files' / 'nfs-server.sh'),
+             str(nfs_path), '10.0.0.11 10.0.0.12 10.0.0.13', 'newcluster', uid, gid, 'apply', 'models'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(missing_client.returncode, 0)
+        self.assertIn('NFS 路径已有现场导出配置', missing_client.stderr)
+
+        # 3) nerdctl.sh backs up unmanaged nerdctl.toml once and skips rewrite when identical.
+        nerd_root = tmp / 'nerd-rootfs'
+        toml = nerd_root / 'etc' / 'nerdctl' / 'nerdctl.toml'
+        toml.parent.mkdir(parents=True)
+        toml.write_text('cgroup_manager = "cgroupfs"\n', encoding='utf-8')
+        nerd_bin = nerd_root / 'usr' / 'local' / 'bin' / 'nerdctl'
+        nerd_bin.parent.mkdir(parents=True)
+        nerd_bin.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        nerd_bin.chmod(0o755)
+        n_res = subprocess.run(
+            ['/bin/sh', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'nerdctl' / 'files' / 'nerdctl.sh'), '/unused', 'amd64'],
+            env={'PATH': '/usr/bin:/bin', 'NERDCTL_DEST_ROOT': str(nerd_root), 'NERDCTL_TEST_UNAME_M': 'x86_64'},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(n_res.returncode, 0, msg=n_res.stderr + n_res.stdout)
+        backup = nerd_root / 'etc' / 'nerdctl' / 'nerdctl.toml.before-rise'
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(encoding='utf-8'), 'cgroup_manager = "cgroupfs"\n')
+        self.assertIn('# rise-managed:nerdctl', toml.read_text(encoding='utf-8'))
+
+        # 4) ntp.sh warns before backing up & overwriting a synced unmanaged chrony.conf.
+        ntp_text = (ROOT / 'kk-project' / 'roles' / 'rise' / 'ntp' / 'files' / 'ntp.sh').read_text(encoding='utf-8')
+        self.assertIn('检测到节点已有非受管 chrony 配置且当前已同步至时间源', ntp_text)
+
 
 class SshKeySymlinkChmodTests(TempMixin, unittest.TestCase):
     def _gen_ed25519(self, key_path):
