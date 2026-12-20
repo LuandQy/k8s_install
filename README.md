@@ -64,7 +64,7 @@ delivery-v4.0.10/
 - **冷资产统一隔离与同级自动发现**：全部大体积离线制品（`assets/artifact/`）、OS 精简包（`assets/deps/`）与静态工具（`assets/tools/<arch>/`）统一归口至 `assets/`。推荐在父目录下平级摆放 `assets/` 与各版本代码目录（如 `/opt/rise/assets/` 与 `/opt/rise/delivery-v4.0.11/`），[lib/assets_path.py](lib/assets_path.py) 与 [lib/common.sh](lib/common.sh) 按「`--assets-dir` / `RISE_ASSETS_DIR` -> 包内 `./assets` -> 同级 `../assets`」顺序自动发现，升级代码包无需建软链或附加参数；迭代版本仅需通过 `tools/pack-release.sh --mode app` 打包约 1 至 2 MB 热代码。
 - **目录化零解压离线制品与按需校验**：`assets/artifact/kubekey/` 直接维护解压后的二进制、Chart 与 CAS OCI 镜像目录。[lib/artifact.sh](lib/artifact.sh) 与 [lib/artifact-store.py](lib/artifact-store.py) 保留 KubeKey 离线镜像制品摘要校验（「根 `SHA256SUMS` + 本次命中的二进制/Chart/OCI blobs」按需毫秒级校验，免整包哈希）并把 `WORK_DIR/kubekey` 软链接到只读制品目录；同时精简去掉代码与 OS 依赖层的冗余 SHA256 清单维护开销。
 - **Harbor 与 Kubernetes 并行编排 + 本地 OCI 预加载**：在节点、组件角色、SSH 密钥认证和基础服务满足条件时，[lib/workflow.sh](lib/workflow.sh) 通过 [rise_pki.yaml](kk-project/playbooks/rise_pki.yaml) 一次性预生成共享 Root CA/TLS 证书链，随后并行执行「Harbor 安装 + 建库 + 推包」与「基于 [lib/oci_preload.py](lib/oci_preload.py) 生成无压缩 OCI 镜像 tar 并直接在节点 `containerd`（`k8s.io` 命名空间）热导入拉起 Kubernetes」，汇合屏障后执行 Harbor CA 同步、[rise_verify.yaml](kk-project/playbooks/rise_verify.yaml) 实时拉取校验与跨节点集群功能验收。
-- **跨发行版最小化依赖 + 静态工具替代**：默认 `DEPS_MODE=bundle` 使用 [assets/deps/](assets/deps) 覆盖 42 个 OS，不依赖 `loop` 挂载 ISO；`busybox` 使用离线资产内置纯静态 `assets/tools/<arch>/busybox`（含 `httpd`/`nslookup`/`wget`）在 `deps` 阶段统一复制至目标节点 `/usr/local/bin/busybox`；密码模式 SSH 在未安装 `sshpass` 时自动回退内置 [lib/ssh-pass.py](lib/ssh-pass.py)（基于 `SSH_ASKPASS`）。
+- **跨发行版最小化依赖 + 静态工具替代**：默认 `DEPS_MODE=bundle` 使用 `assets/deps/` 覆盖 42 个 OS，不依赖 `loop` 挂载 ISO；`busybox` 使用离线资产内置纯静态 `assets/tools/<arch>/busybox`（含 `httpd`/`nslookup`/`wget`）在 `deps` 阶段统一复制至目标节点 `/usr/local/bin/busybox`；密码模式 SSH 在未安装 `sshpass` 时自动回退内置 [lib/ssh-pass.py](lib/ssh-pass.py)（基于 `SSH_ASKPASS`）。
 
 ---
 
@@ -176,7 +176,7 @@ flowchart LR
 
 | `DEPS_MODE` | 适用场景与行为说明 | 节点 OS（`NODES` 第 7 列）填写示例 |
 | --- | --- | --- |
-| `bundle`（默认） | 读取 `DEPS_DIR`（留空默认 [assets/deps/](assets/deps) 或 `RISE_ASSETS_DIR/deps`）下精简包 `k8s-depends_<os>_<arch>.tgz`，经 [lib/os-deps.py](lib/os-deps.py) 匹配并校对包内 `manifest.txt` 后原生离线安装，同时下发静态 `/usr/local/bin/busybox`；不依赖内层 OS ISO。 | 支持全部 42 个 OS 标识（如 `ubuntu2404`、`ubuntu2204`、`rocky9`、`debian12`、`openeuler24.03sp1`、`anolis23`、`almalinux90`、`uos20-1070a`、`kylinv10sp3-2403`），并兼容旧名 `ubuntu-24.04-debs`、`ubuntu-22.04-debs`、`kylin-v10SP3-2403-rpms` |
+| `bundle`（默认） | 读取 `DEPS_DIR`（留空自动发现 `./assets/deps/`、同级 `../assets/deps/` 或 `RISE_ASSETS_DIR/deps`）下精简包 `k8s-depends_<os>_<arch>.tgz`，经 [lib/os-deps.py](lib/os-deps.py) 匹配并校对包内 `manifest.txt` 后原生离线安装，同时下发静态 `/usr/local/bin/busybox`；不依赖内层 OS ISO。 | 支持全部 42 个 OS 标识（如 `ubuntu2404`、`ubuntu2204`、`rocky9`、`debian12`、`openeuler24.03sp1`、`anolis23`、`almalinux90`、`uos20-1070a`、`kylinv10sp3-2403`），并兼容旧名 `ubuntu-24.04-debs`、`ubuntu-22.04-debs`、`kylin-v10SP3-2403-rpms` |
 | `preinstalled` | 目标机已人工预装所需命令；`deps.sh` 执行只读检查并在下发静态 `busybox` 后通过，缺包即停。 | 同 `bundle` |
 
 > 说明：完整离线交付已全面收敛为 `bundle`（默认）与 `preinstalled`，已彻底移除 `iso` 与 `online` 模式；`deps` 阶段由 `kk` 并发调用 `kk-project/roles/rise/deps/files/deps.sh` 执行。对未预置 legacy `ebtables` 但已安装 `nft` 的现代发行版（如 Rocky 9、AlmaLinux 9、Anolis 23、openEuler 24），`deps.sh` 自动通过 `nftables` 门禁放行。
@@ -378,5 +378,5 @@ bash tools/pack-release.sh --mode app
 | pigz | `assets/tools/{amd64,arm64}/pigz`（`2.8` + `zlib` 纯静态 ELF） | zlib license（[zlib.net/pigz](https://zlib.net/pigz/)） |
 | ORAS | `assets/artifact/tools/{amd64,arm64}/oras_1.3.0_linux_*.tar.gz` | Apache-2.0（许可副本见 [licenses/ORAS-1.3.0-LICENSE](licenses/ORAS-1.3.0-LICENSE)） |
 | nerdctl | `assets/artifact/tools/{amd64,arm64}/nerdctl-2.2.1-linux-*.tar.gz` | Apache-2.0（[containerd/nerdctl](https://github.com/containerd/nerdctl)） |
-| Kubernetes / etcd / Harbor / CRI / CNI | `assets/artifact/kubekey/`（候选 Kubernetes `v1.36.4`、`v1.35.8`、`v1.34.11`、`v1.33.13`，Harbor `v2.16.0`） | 详列于 [assets/artifact/kubekey/manifests.yaml](assets/artifact/kubekey/manifests.yaml) 与 [kk-project/roles/defaults/vars/](kk-project/roles/defaults/vars/)，以各自上游发行许可为准 |
+| Kubernetes / etcd / Harbor / CRI / CNI | `assets/artifact/kubekey/`（候选 Kubernetes `v1.36.4`、`v1.35.8`、`v1.34.11`、`v1.33.13`，Harbor `v2.16.0`） | 详列于 `assets/artifact/kubekey/manifests.yaml` 与 [kk-project/roles/defaults/vars/](kk-project/roles/defaults/vars/)，以各自上游发行许可为准 |
 | 离线 OS 系统依赖包 | `assets/deps/k8s-depends_<os>_<arch>.tgz` | 各发行版原始 `.deb`/`.rpm` 二进制包，版权与许可随各软件包 `/usr/share/doc/` 或发行说明保留 |

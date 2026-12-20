@@ -16,6 +16,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'web'))
+sys.path.insert(0, str(ROOT / 'lib'))
+import assets_path  # noqa: E402
 import config_model  # noqa: E402
 import execution  # noqa: E402
 
@@ -458,7 +460,7 @@ class ExternalRegistryCLITests(unittest.TestCase):
             env_path = Path(tmp) / 'external-registry.env'
             orig = (ROOT / 'examples' / 'external-registry.env').read_text(encoding='utf-8')
             env_path.write_text(
-                orig.replace('/root/delivery-v4.0.10/assets/artifact/kubekey', str(ROOT / 'assets' / 'artifact' / 'kubekey')),
+                orig.replace('/root/delivery-v4.0.10/assets/artifact/kubekey', str(assets_path.artifact_dir(ROOT) / 'kubekey')),
                 encoding='utf-8',
             )
             chk = subprocess.run(
@@ -587,7 +589,7 @@ class ExternalRegistryCLITests(unittest.TestCase):
 
             managed_http_env = Path(tmp) / 'managed-http-k8s.env'
             sm_orig = (ROOT / 'examples' / 'single-master.env').read_text(encoding='utf-8')
-            sm_text = sm_orig.replace('/root/delivery-v4.0.10/assets/artifact/kubekey', str(ROOT / 'assets' / 'artifact' / 'kubekey'))
+            sm_text = sm_orig.replace('/root/delivery-v4.0.10/assets/artifact/kubekey', str(assets_path.artifact_dir(ROOT) / 'kubekey'))
             sm_text = sm_text.replace('HARBOR_HTTP=false', 'HARBOR_HTTP=true')
             managed_http_env.write_text(sm_text, encoding='utf-8')
             bad_chk = subprocess.run(

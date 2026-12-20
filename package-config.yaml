@@ -1,11 +1,11 @@
 ---
-# 使用 KubeKey v4.0.9 执行 artifact export。
+# 使用 KubeKey v4.0.10 执行 artifact export。
 # v1.37.0 使用独立验收配置。
 apiVersion: kubekey.kubesphere.io/v1
 kind: Config
 spec:
   zone: ""
-  work_dir: "." # 手动导出时用 --workdir 指定实际工作目录。
+  work_dir: "." # package.sh 检测到 "." 时默认输出到离线资产目录（./assets、同级 ../assets 或 RISE_ASSETS_DIR）；手动运行 kk 时用 --workdir 指定。
   download:
     arch:
     - amd64

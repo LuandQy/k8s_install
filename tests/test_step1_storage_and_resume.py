@@ -10,6 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "web"))
+sys.path.insert(0, str(ROOT / "lib"))
+import assets_path  # noqa: E402
 import config_model  # noqa: E402
 import execution  # noqa: E402
 
@@ -116,7 +118,7 @@ HARBOR_PORT=443
 HARBOR_HTTP=false
 REGISTRY_MODE=harbor
 DEPS_MODE=bundle
-ARTIFACT_FILE={ROOT}/assets/artifact/kubekey
+ARTIFACT_FILE={assets_path.artifact_dir(ROOT) / 'kubekey'}
 ARTIFACT_SHA256={"0"*64}
 SSH_AUTH_MODE=key
 SSH_KEY=/tmp/fake_key

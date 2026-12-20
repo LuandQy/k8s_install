@@ -265,17 +265,19 @@ validate_password
         import server
 
         # Non-artifact SHA256 files must be removed; KubeKey artifact SHA256 manifests stay intact.
-        for removed in ('SHA256SUMS', 'SOURCE_SHA256SUMS', 'lib/kk-binaries.sha256', 'assets/deps/sha256sums.txt', 'tools/refresh-checksums.sh'):
+        detected_assets = assets_path.assets_dir(ROOT)
+        for removed in ('SHA256SUMS', 'SOURCE_SHA256SUMS', 'lib/kk-binaries.sha256', 'tools/refresh-checksums.sh'):
             self.assertFalse((ROOT / removed).exists(), f'{removed} should be removed')
-        self.assertTrue((ROOT / 'assets' / 'artifact' / 'SHA256SUMS').is_file())
-        self.assertTrue((ROOT / 'assets' / 'artifact' / 'kubekey' / 'SHA256SUMS').is_file())
-        self.assertTrue((ROOT / 'assets' / 'deps').is_dir())
-        self.assertTrue((ROOT / 'assets' / 'tools' / 'amd64' / 'kk').is_file())
-        self.assertTrue((ROOT / 'assets' / 'tools' / 'arm64' / 'kk').is_file())
+        self.assertFalse((detected_assets / 'deps' / 'sha256sums.txt').exists(), 'deps/sha256sums.txt should be removed')
+        self.assertTrue((detected_assets / 'artifact' / 'SHA256SUMS').is_file())
+        self.assertTrue((detected_assets / 'artifact' / 'kubekey' / 'SHA256SUMS').is_file())
+        self.assertTrue((detected_assets / 'deps').is_dir())
+        self.assertTrue((detected_assets / 'tools' / 'amd64' / 'kk').is_file())
+        self.assertTrue((detected_assets / 'tools' / 'arm64' / 'kk').is_file())
 
-        # Default resolver uses ROOT/assets; RISE_ASSETS_DIR points cleanly to external assets.
-        self.assertEqual(assets_path.artifact_dir(ROOT), ROOT / 'assets' / 'artifact')
-        self.assertEqual(assets_path.deps_dir(ROOT), ROOT / 'assets' / 'deps')
+        # Default resolver uses ./assets or sibling ../assets; RISE_ASSETS_DIR points cleanly to external assets.
+        self.assertEqual(assets_path.artifact_dir(ROOT), detected_assets / 'artifact')
+        self.assertEqual(assets_path.deps_dir(ROOT), detected_assets / 'deps')
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp).resolve()
