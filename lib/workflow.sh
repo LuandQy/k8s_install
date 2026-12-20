@@ -740,6 +740,9 @@ workflow_main() {
     case "$requested" in all|install|resume) ledger_require_runtime;; esac
     [ "$requested" = access ] || [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持离线 bundle 或 preinstalled 依赖模式'
     linux_root; controller_lock; assert_no_pending_expansion
+    if [ "$requested" != access ] && [ "$requested" != ledger ]; then
+        check_work_disk "$WORK_DIR"
+    fi
     [ "$requested" = access ] || [ -n "$ARTIFACT_FILE" ] || die '分步交付要求完整离线包，不允许隐式联网'
     [ "$requested" = access ] || [[ "${ARTIFACT_SHA256:-}" =~ ^[a-fA-F0-9]{64}$ ]] || die '离线部署必须填写 ARTIFACT_SHA256（目录制品或含 SHA256SUMS 的归档可留空自动推导）'
     [ "$(cat "$STATE_DIR.deployment/status" 2>/dev/null || true)" != reset ] || die '集群已 reset，请使用 redeploy；不能复用旧分步成功记录'

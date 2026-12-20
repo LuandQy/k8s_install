@@ -94,3 +94,20 @@ fi
 
 COPYFILE_DISABLE=1 "${CMD[@]}"
 printf '[OK] 已生成归档 (%s): %s (%s)\n' "$MODE" "$TARGET" "$(ls -lh "$TARGET" | awk '{print $5}')"
+
+# 自动刷新同目录 SHA256SUMS，避免热包重打后校验清单漂移
+SUMS_FILE="${OUT_DIR}/SHA256SUMS"
+TARGET_BASE="$(basename -- "$TARGET")"
+if command -v sha256sum >/dev/null 2>&1; then
+    TARGET_SHA="$(sha256sum "$TARGET" | awk '{print $1}')"
+else
+    TARGET_SHA="$(shasum -a 256 "$TARGET" | awk '{print $1}')"
+fi
+TMP_SUMS="$(mktemp "${OUT_DIR}/.SHA256SUMS.XXXXXX")"
+if [ -f "$SUMS_FILE" ]; then
+    awk -v name="$TARGET_BASE" '$2 != name' "$SUMS_FILE" > "$TMP_SUMS"
+fi
+printf '%s  %s\n' "$TARGET_SHA" "$TARGET_BASE" >> "$TMP_SUMS"
+chmod 0644 "$TMP_SUMS"
+mv -f "$TMP_SUMS" "$SUMS_FILE"
+printf '[OK] 已同步校验清单: %s (%s)\n' "$SUMS_FILE" "$TARGET_SHA"

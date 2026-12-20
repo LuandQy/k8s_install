@@ -64,6 +64,8 @@ _reset_hostvars() {
     if [ "$NODE_DATA_MODE" = native ]; then backup="/var/backups/rise-reset-backups/$reset_id"; else backup="$NODE_DATA/rise-reset-backups/$reset_id"; fi
     printf '      rise_reset_backup: %s\n' "$(json_quote "$backup")"
     printf '      rise_roles: %s\n' "$(json_quote "$NODE_ROLES")"
+    printf '      rise_data_path: %s\n' "$(json_quote "${NODE_DATA:-/data}")"
+    printf '      rise_harbor_source: %s\n' "$(json_quote "${HARBOR_SOURCE_DIR:-/var/lib/harbor/data}")"
 }
 kk_ops_write_inventory "$RUN_DIR/reset-inventory.yaml" "$(active_node_lines)" _reset_hostvars
 
@@ -121,6 +123,12 @@ if [ "$reset_all" = true ]; then
     [ "$status" -eq 0 ] || die "KubeKey 全量清理失败，详见 $RUN_DIR/kubekey-reset.log"
     reset_phase cleanup_all reset-cleanup-all.log || die "收尾清理 Calico 路由或 hosts 标记失败，请检查 $RUN_DIR"
     reset_phase verify_all reset-verify-all.log || die '全量清理验收失败，未归档本地状态'
+    if [ -f /etc/hosts ]; then
+        tmp_ctrl_hosts=$(mktemp /etc/.hosts.rise-reset.XXXXXX)
+        awk '!/# rise-deploy registry([[:space:]]|$)/' /etc/hosts > "$tmp_ctrl_hosts"
+        chmod 0644 "$tmp_ctrl_hosts"
+        mv -f "$tmp_ctrl_hosts" /etc/hosts
+    fi
     archive_dir="${STATE_DIR}.reset-all-${reset_id}"
     mkdir -p "$archive_dir"
     for p in "$STATE_DIR" "${STATE_DIR}.deployment" "${STATE_DIR}.workflow" "${STATE_DIR}.harbor" "${STATE_DIR}.harbor.deployment"; do

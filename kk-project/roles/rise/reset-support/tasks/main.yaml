@@ -17,3 +17,5 @@
     {{ .rise.deployment_id | quote }}
     {{ .rise_roles | quote }}
     {{ .rise.purge_etcd | default true }}
+    {{ .rise_data_path | default "/data" | quote }}
+    {{ .rise_harbor_source | default "/var/lib/harbor/data" | quote }}

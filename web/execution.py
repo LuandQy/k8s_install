@@ -1033,6 +1033,22 @@ class ExecutionService:
             entry['warnings'].insert(0, '高风险警告：本次包含 format/auto 节点存储初始化，执行时将清除目标空盘数据；提交前须输入集群名二次确认。')
         if effective['settings']['REGISTRY_MODE'] == 'ha-harbor':
             entry['warnings'].insert(0, 'HA Harbor 提示：请确认 HARBOR_VIP 在当前二层网络未被占用，且同网段内 HARBOR_VRRP_ID 唯一；双节点通过独立存储 + 事件驱动双向复制实现高可用。')
+        work_dir_path = effective['settings'].get('WORK_DIR') or ''
+        if work_dir_path and path_on_root_fs(work_dir_path):
+            try:
+                probe_target = Path(work_dir_path)
+                while not probe_target.exists() and probe_target != probe_target.parent:
+                    probe_target = probe_target.parent
+                free_gib = shutil.disk_usage(str(probe_target)).free / (1024.0 ** 3)
+                min_root_gib = int(effective['settings'].get('MIN_ROOT_FREE_GIB') or 20)
+                if free_gib < min_root_gib:
+                    entry['warnings'].insert(
+                        0,
+                        '根盘空间不足预警：控制端工作目录 %s 位于根分区，当前可用 %.1f GiB 低于 MIN_ROOT_FREE_GIB=%d GiB，启动后将在入口预检阻断；建议启动 Web 时传入 --work-root /data/work 或在高级设置调低 MIN_ROOT_FREE_GIB。'
+                        % (work_dir_path, free_gib, min_root_gib),
+                    )
+            except (OSError, ValueError):
+                pass
         with self.lock:
             self.plans = {key: value for key, value in self.plans.items() if value['expiry'] > self.clock()}
             if len(self.plans) >= 64:

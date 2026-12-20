@@ -2,6 +2,8 @@
 # Back up / restore preparation metadata around the KubeKey uninstall role.
 set -euo pipefail
 action="$1"; backup="$2"; token="$3"; roles=",$4,"; purge="$5"
+data_path="${6:-/data}"; data_path="${data_path%/}"; [ -n "$data_path" ] || data_path=/data
+harbor_source="${7:-/var/lib/harbor/data}"; harbor_source="${harbor_source%/}"
 [[ "$backup" =~ ^/[a-zA-Z0-9_./-]+$ && "$backup" != *..* && "$backup" = */rise-reset-backups/reset-* ]] || exit 1
 [[ "$token" =~ ^[a-zA-Z0-9-]+$ ]] || exit 1
 case "$action" in
@@ -74,17 +76,35 @@ case "$action" in
  cleanup_all)
     if [ -f /etc/hosts ]; then
         tmp_hosts=$(mktemp /etc/.hosts.rise-reset.XXXXXX)
-        awk '!/# rise-deploy cluster([[:space:]]|$)/' /etc/hosts > "$tmp_hosts"
+        awk '!/# rise-deploy (cluster|registry)([[:space:]]|$)/' /etc/hosts > "$tmp_hosts"
         chmod 0644 "$tmp_hosts"
         mv -f "$tmp_hosts" /etc/hosts
     fi
-    rm -f /etc/systemd/system/kubelet.service.d/rise-data.conf
-    rmdir /etc/systemd/system/kubelet.service.d 2>/dev/null || true
+    for unit in kubelet containerd docker harbor; do
+        rm -f "/etc/systemd/system/${unit}.service.d/rise-data.conf"
+        rmdir "/etc/systemd/system/${unit}.service.d" 2>/dev/null || true
+    done
+    for link_path in /var/lib/containerd /var/lib/docker /var/lib/kubelet "$harbor_source"; do
+        [ -n "$link_path" ] && [ "$link_path" != / ] || continue
+        if [ -L "$link_path" ]; then
+            rm -f "$link_path"
+        elif [ -d "$link_path" ]; then
+            rmdir "$link_path" 2>/dev/null || true
+        fi
+    done
+    if [[ "$data_path" =~ ^/[a-zA-Z0-9_./-]+$ && "$data_path" != / && "$data_path" != *..* ]]; then
+        for sub in containerd docker kubelet harbor; do
+            rm -rf "${data_path}/${sub}"
+        done
+    fi
+    if [[ "$roles" = *,registry,* ]]; then
+        rm -f /usr/local/bin/docker-compose
+    fi
     rm -rf /etc/kubekey/rise
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload 2>/dev/null || true
     fi
-    printf '[OK] 已清理 rise hosts 标记、kubelet drop-in 与节点标记（保留 /data 挂载与 chrony/NFS）\n'
+    printf '[OK] 已对称清理 hosts 标记、运行时数据目录与软链、systemd drop-in 与节点标记（保留 %s 挂载与 chrony/NFS）\n' "$data_path"
     ;;
  verify_all)
     if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then

@@ -45,6 +45,13 @@ workflow_sync_and_post_verify() {
         fi
     fi
 
+    if [ ! -f "$WF_DIR/access.json" ] || ! jq -e '.status=="succeeded" and (.evidence.path // "" | length > 0)' "$WF_DIR/access.json" >/dev/null 2>&1; then
+        if [ -s "$WF_DIR/identity.json" ]; then
+            cp "$WF_DIR/identity.json" "$saved_run/access.json"
+            RUN_DIR="$saved_run" workflow_write access succeeded
+        fi
+    fi
+
     for step in access prepare deps services-init k8s-install; do
         _post_stamp_stage "$step"
     done
@@ -75,6 +82,11 @@ workflow_sync_and_post_verify() {
         workflow_write "$step" running
         if workflow_run_step "$step"; then
             workflow_write "$step" succeeded
+            if [ "$step" = services-verify ] && [ -s "$RUN_DIR/services-evidence.json" ]; then
+                if [ ! -f "$WF_DIR/services-init.json" ] || ! jq -e '.status=="succeeded" and (.evidence.path // "" | length > 0)' "$WF_DIR/services-init.json" >/dev/null 2>&1; then
+                    workflow_write services-init succeeded
+                fi
+            fi
         else
             workflow_write "$step" failed
             ENV_FILE="$saved_env"

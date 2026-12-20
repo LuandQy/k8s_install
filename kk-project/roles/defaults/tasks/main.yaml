@@ -4,7 +4,8 @@
     if [ -d {{ .tmp_dir }} ]; then
       rm -rf {{ .tmp_dir }}
     fi
-    mkdir -m 777 -p {{ .tmp_dir }}
+    mkdir -m 1777 -p {{ .tmp_dir }}
+    chmod 1777 {{ .tmp_dir }}
 
 - name: Defaults | Load defaults based on Kubernetes version
   block:

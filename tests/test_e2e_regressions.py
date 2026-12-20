@@ -767,6 +767,40 @@ print_delivery_summary
         finally:
             svc.close()
 
+    def test_20261220_qa_closure_regressions(self):
+        # F1 + F7 + F10: reset --all symmetrically cleans runtime subdirs, symlinks, drop-ins, and registry hosts
+        reset_support = (ROOT / 'kk-project' / 'roles' / 'rise' / 'reset-support' / 'files' / 'reset-support.sh').read_text(encoding='utf-8')
+        self.assertIn('rise-deploy (cluster|registry)', reset_support)
+        self.assertIn('for unit in kubelet containerd docker harbor', reset_support)
+        self.assertIn('for sub in containerd docker kubelet harbor', reset_support)
+        self.assertIn('/usr/local/bin/docker-compose', reset_support)
+
+        reset_sh = (ROOT / 'reset.sh').read_text(encoding='utf-8')
+        self.assertIn('rise_data_path:', reset_sh)
+        self.assertIn('rise_harbor_source:', reset_sh)
+        self.assertIn('# rise-deploy registry', reset_sh)
+
+        # F5: pack-release.sh auto-updates SHA256SUMS in output dir
+        pack_sh = (ROOT / 'tools' / 'pack-release.sh').read_text(encoding='utf-8')
+        self.assertIn('SUMS_FILE="${OUT_DIR}/SHA256SUMS"', pack_sh)
+        self.assertIn('mv -f "$TMP_SUMS" "$SUMS_FILE"', pack_sh)
+
+        # F6: workflow_main checks controller WORK_DIR disk space before mutating nodes
+        wf_sh = (ROOT / 'lib' / 'workflow.sh').read_text(encoding='utf-8')
+        self.assertIn('if [ "$requested" != access ] && [ "$requested" != ledger ]; then\n        check_work_disk "$WORK_DIR"', wf_sh)
+        exec_py = (ROOT / 'web' / 'execution.py').read_text(encoding='utf-8')
+        self.assertIn('根盘空间不足预警', exec_py)
+
+        # F8: defaults role preserves 1777 sticky bit when recreating tmp_dir
+        defaults_tasks = (ROOT / 'kk-project' / 'roles' / 'defaults' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
+        self.assertIn('mkdir -m 1777 -p {{ .tmp_dir }}', defaults_tasks)
+        self.assertNotIn('mkdir -m 777 -p {{ .tmp_dir }}', defaults_tasks)
+
+        # F9: post-verify.sh backfills access/services-init evidence on redeploy
+        post_verify = (ROOT / 'lib' / 'post-verify.sh').read_text(encoding='utf-8')
+        self.assertIn('cp "$WF_DIR/identity.json" "$saved_run/access.json"', post_verify)
+        self.assertIn('workflow_write services-init succeeded', post_verify)
+
 
 if __name__ == '__main__':
     unittest.main()
