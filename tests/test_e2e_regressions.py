@@ -628,6 +628,128 @@ print_delivery_summary
         self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
         self.assertEqual(res.stdout.strip(), expected_sha)
 
+    def test_web_reset_all_supports_harbor_and_releases_claim(self):
+        project = self._make_project('proj-reset-all')
+        captured_jobs = []
+
+        def fake_runner(job, env, emit):
+            captured_jobs.append(dict(job))
+            return 0
+
+        svc = execution.ExecutionService(
+            project_root=str(project),
+            data_dir=str(project / 'runtime' / 'web-executor'),
+            work_root=str(project / 'runtime' / 'work'),
+            allowed_uid=os.getuid(),
+            preview_cli=FakePreviewCLI(),
+            runner=fake_runner,
+            trusted_uid=os.getuid(),
+        )
+        try:
+            # 1) K8s cluster: submit -> complete -> reset --all -> claim released -> fresh submit succeeds
+            cfg = self._base_config(project, 'reset-all-k8s', data_mode='native')
+            prev = svc.preview(cfg)
+            j1 = svc.submit({
+                'request_id': str(uuid.uuid4()),
+                'plan_id': prev['plan_id'],
+                'config_sha256': prev['config_sha256'],
+                'acknowledged': True,
+                'credentials': {},
+                'debug': False,
+            })
+            svc.threads[j1['id']].join(timeout=10)
+            claim_file = svc.claims_dir / 'reset-all-k8s.json'
+            self.assertTrue(claim_file.is_file())
+
+            st = svc.cluster_dir / 'reset-all-k8s' / 'state'
+            rcpt = svc.cluster_dir / 'reset-all-k8s' / 'state.deployment'
+            st.mkdir(parents=True, exist_ok=True)
+            rcpt.mkdir(parents=True, exist_ok=True)
+            (st / 'cluster.env').write_text(config_model.export_env(cfg), encoding='utf-8')
+            (rcpt / 'status').write_text('complete\n', encoding='utf-8')
+            (rcpt / 'id').write_text('id-ra-1\n', encoding='utf-8')
+            (rcpt / 'last-run').write_text('/tmp/ra1\n', encoding='utf-8')
+            (rcpt / 'identity.json').write_text('[]\n', encoding='utf-8')
+
+            listed = {c['cluster_name']: c for c in svc.clusters()['clusters']}
+            self.assertTrue(listed['reset-all-k8s']['resettable'])
+            self.assertTrue(listed['reset-all-k8s']['resettable_all'])
+
+            j_reset = svc.reset_cluster({
+                'request_id': str(uuid.uuid4()),
+                'cluster_name': 'reset-all-k8s',
+                'confirm_cluster': 'reset-all-k8s',
+                'reset_all': True,
+                'credentials': {},
+                'debug': False,
+            })
+            svc.threads[j_reset['id']].join(timeout=10)
+            self.assertEqual(svc.jobs[j_reset['id']]['state'], 'succeeded')
+            self.assertTrue(captured_jobs[-1]['reset_all'])
+            self.assertEqual(captured_jobs[-1]['confirm_token'], 'RESET-ALL:reset-all-k8s')
+            self.assertFalse(claim_file.exists(), 'reset --all success must release cluster claim')
+
+            # Fresh deploy with the same cluster name must now succeed without 409 cluster_claimed
+            prev2 = svc.preview(cfg)
+            j2 = svc.submit({
+                'request_id': str(uuid.uuid4()),
+                'plan_id': prev2['plan_id'],
+                'config_sha256': prev2['config_sha256'],
+                'acknowledged': True,
+                'credentials': {},
+                'debug': False,
+            })
+            svc.threads[j2['id']].join(timeout=10)
+            self.assertEqual(svc.jobs[j2['id']]['state'], 'succeeded')
+
+            # 2) Standalone Harbor: resettable=False, resettable_all=True; default reset rejected, reset --all succeeds
+            h_cfg = self._base_config(project, 'harbor-ra', data_mode='existing')
+            h_cfg['settings']['COMPONENTS'] = 'harbor'
+            h_cfg['settings']['REGISTRY_MODE'] = 'harbor'
+            h_cfg['settings']['HARBOR_CA'] = ''
+            h_cfg['nodes'][0]['name'] = 'harbor1'
+            h_cfg['nodes'][0]['roles'] = ['registry']
+            h_st = svc.cluster_dir / 'harbor-ra' / 'state.harbor'
+            h_rcpt = svc.cluster_dir / 'harbor-ra' / 'state.harbor.deployment'
+            h_st.mkdir(parents=True, exist_ok=True)
+            h_rcpt.mkdir(parents=True, exist_ok=True)
+            (h_st / 'cluster.env').write_text(config_model.export_env(h_cfg), encoding='utf-8')
+            (h_rcpt / 'status').write_text('complete\n', encoding='utf-8')
+            (h_rcpt / 'id').write_text('id-h-1\n', encoding='utf-8')
+            (h_rcpt / 'last-run').write_text('/tmp/rh1\n', encoding='utf-8')
+            (h_rcpt / 'identity.json').write_text('[]\n', encoding='utf-8')
+            (svc.claims_dir / 'harbor-ra.json').write_text('{"id":"x","cluster_name":"harbor-ra"}', encoding='utf-8')
+
+            listed_h = {c['cluster_name']: c for c in svc.clusters()['clusters']}['harbor-ra']
+            self.assertFalse(listed_h['resettable'])
+            self.assertTrue(listed_h['resettable_all'])
+
+            with self.assertRaises(execution.ExecutionError) as err_h:
+                svc.reset_cluster({
+                    'request_id': str(uuid.uuid4()),
+                    'cluster_name': 'harbor-ra',
+                    'confirm_cluster': 'harbor-ra',
+                    'reset_all': False,
+                    'credentials': {},
+                    'debug': False,
+                })
+            self.assertEqual(err_h.exception.code, 'unsupported_operation')
+
+            j_hr = svc.reset_cluster({
+                'request_id': str(uuid.uuid4()),
+                'cluster_name': 'harbor-ra',
+                'confirm_cluster': 'harbor-ra',
+                'reset_all': True,
+                'credentials': {},
+                'debug': False,
+            })
+            svc.threads[j_hr['id']].join(timeout=10)
+            self.assertEqual(svc.jobs[j_hr['id']]['state'], 'succeeded')
+            self.assertEqual(captured_jobs[-1]['confirm_token'], 'RESET-ALL:harbor-ra')
+            self.assertFalse((svc.claims_dir / 'harbor-ra.json').exists())
+        finally:
+            svc.close()
+
 
 if __name__ == '__main__':
     unittest.main()

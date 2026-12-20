@@ -2280,7 +2280,18 @@
           goStep(1);
           notice('已按 Harbor「' + cluster.cluster_name + '」预填外部仓库地址 (' + state.config.settings.EXTERNAL_REGISTRY_URL + ')、静态解析 IP (' + (regAddr || '-') + ') 与 CA 路径（默认只读跳过重复推送），请确认 K8s 目标节点列表。', 'success');
         });
-        actions.append(useForK8sBtn);
+        const resetAllBtn = el('button', '彻底清理 Harbor (reset --all)', 'button danger compact');
+        resetAllBtn.type = 'button';
+        resetAllBtn.disabled = !cluster.resettable_all || activeJob || state.busy || recoveryLocked;
+        if (!cluster.resettable_all) {
+          resetAllBtn.title = '当前 Harbor 状态或回执不允许执行全量清理';
+        } else if (activeJob || recoveryLocked) {
+          resetAllBtn.title = recoveryLocked ? '存在待确认恢复锁，请先解除后再操作' : '当前有任务运行中，请等待结束后再操作';
+        } else {
+          resetAllBtn.title = '彻底卸载 Harbor、Docker/CRI、受管 hosts 并归档本地状态，同时释放集群占用以便全新部署（保留 /data 挂载与 chrony）';
+        }
+        resetAllBtn.addEventListener('click', () => triggerResetCluster(cluster, true));
+        actions.append(useForK8sBtn, resetAllBtn);
       } else {
         const expandBtn = el('button', '扩容 Worker', 'button secondary compact');
         expandBtn.type = 'button';
@@ -2295,17 +2306,20 @@
           const expandEl = $('worker-expand-section');
           if (expandEl) expandEl.scrollIntoView({behavior: 'smooth', block: 'nearest'});
         });
-        const resetBtn = el('button', '重置 K8s 集群 (reset)', 'button danger compact');
+        const onlyResetAll = !cluster.resettable && Boolean(cluster.resettable_all);
+        const resetBtn = el('button', onlyResetAll ? '全量清理 (reset --all)' : '重置 K8s 集群 (reset)', 'button danger compact');
         resetBtn.type = 'button';
-        resetBtn.disabled = !cluster.resettable || activeJob || state.busy || recoveryLocked;
-        if (!cluster.resettable) {
-          resetBtn.title = '集群当前处于 reset 或不可重置状态，无需重复重置';
+        resetBtn.disabled = (!cluster.resettable && !cluster.resettable_all) || activeJob || state.busy || recoveryLocked;
+        if (!cluster.resettable && !cluster.resettable_all) {
+          resetBtn.title = '集群当前状态或回执不允许执行重置/清理';
         } else if (activeJob || recoveryLocked) {
           resetBtn.title = recoveryLocked ? '存在待确认恢复锁，请先解除后再操作' : '当前有任务运行中，请等待结束后再操作';
+        } else if (onlyResetAll) {
+          resetBtn.title = '集群已完成 K8s 重置，可继续执行全量清理 (reset --all) 彻底卸载 Harbor/CRI/hosts 并释放集群名以便全新部署';
         } else {
-          resetBtn.title = '仅重置 K8s 集群（清理 K8s 与 etcd，保留 Harbor、数据盘与 PKI）；重置后重新部署不可修改基础配置';
+          resetBtn.title = '默认仅重置 K8s 与 etcd（保留 Harbor，解锁 redeploy）；也可在弹窗中勾选 reset --all 执行全量清理';
         }
-        resetBtn.addEventListener('click', () => triggerResetCluster(cluster));
+        resetBtn.addEventListener('click', () => triggerResetCluster(cluster, onlyResetAll));
         const redeployBtn = el('button', '重新部署 (redeploy)', 'button primary compact');
         redeployBtn.type = 'button';
         redeployBtn.disabled = !cluster.redeployable || activeJob || state.busy || recoveryLocked;
@@ -2350,6 +2364,27 @@
     submitBtn.className = 'button ' + (options.buttonStyle || 'danger');
     submitBtn.disabled = true;
 
+    const resetAllBox = $('destructive-reset-all-box');
+    const resetAllCheck = $('reset-all-checkbox');
+    if (resetAllBox && resetAllCheck) {
+      resetAllBox.hidden = options.mode !== 'reset';
+      resetAllCheck.checked = Boolean(options.defaultResetAll);
+      resetAllCheck.disabled = Boolean(options.forceResetAll);
+    }
+    const applyResetCopy = () => {
+      if (options.mode !== 'reset' || typeof options.onResetAllChange !== 'function' || !resetAllCheck) return;
+      const copy = options.onResetAllChange(Boolean(resetAllCheck.checked));
+      if (!copy) return;
+      if (copy.title) $('destructive-title').textContent = copy.title;
+      if (copy.warning !== undefined) $('destructive-warning').textContent = copy.warning;
+      if (Array.isArray(copy.items)) {
+        list.replaceChildren();
+        copy.items.forEach((text) => list.append(el('li', text)));
+      }
+      if (copy.submitText) submitBtn.textContent = copy.submitText;
+    };
+    applyResetCopy();
+
     const redeployBox = $('destructive-redeploy-fields');
     redeployBox.hidden = options.mode !== 'redeploy';
     if (options.mode === 'redeploy') {
@@ -2388,6 +2423,7 @@
     return new Promise((resolve) => {
       const cleanup = (result) => {
         input.removeEventListener('input', onInput);
+        if (resetAllCheck) resetAllCheck.removeEventListener('change', applyResetCopy);
         submitBtn.removeEventListener('click', onSubmit);
         $('destructive-confirm-cancel').removeEventListener('click', onCancel);
         $('destructive-confirm-close').removeEventListener('click', onCancel);
@@ -2408,11 +2444,13 @@
         cleanup({
           confirm_cluster: expected,
           credentials: credentials,
+          reset_all: options.mode === 'reset' ? Boolean(resetAllCheck && resetAllCheck.checked) : false,
           kube_version: options.mode === 'redeploy' ? $('redeploy-kube-version').value : '',
           artifact_file: options.mode === 'redeploy' ? ($('redeploy-artifact-file').value || '').trim() : ''
         });
       };
       input.addEventListener('input', onInput);
+      if (resetAllCheck) resetAllCheck.addEventListener('change', applyResetCopy);
       submitBtn.addEventListener('click', onSubmit);
       $('destructive-confirm-cancel').addEventListener('click', onCancel);
       $('destructive-confirm-close').addEventListener('click', onCancel);
@@ -2421,29 +2459,52 @@
       input.focus();
     });
   }
-  async function triggerResetCluster(cluster) {
+  async function triggerResetCluster(cluster, forceAll) {
     if (!state.capability || !cluster) return;
     const sshNodes = cluster.ssh_auth_mode === 'password' ? (cluster.nodes || []) : [];
-    const confirmed = await openDestructiveDialog({
-      mode: 'reset',
+    const isStandaloneHarbor = cluster.components === 'harbor';
+    const forceResetAll = Boolean(forceAll || isStandaloneHarbor || !cluster.resettable);
+    const nodesSummary = (cluster.nodes || []).map((n) => n.name + '(' + n.internal_address + ')').join('、');
+    const buildCopy = (isAll) => isAll ? ({
+      title: isStandaloneHarbor ? '确认彻底清理 Harbor (reset --all)' : '确认全量清理集群 (reset --all)',
+      warning: '高危警告：将调用 KubeKey 原生卸载彻底清理 K8s、etcd、CRI（containerd/docker）、Harbor 与受管 /etc/hosts，并归档本地状态目录与释放集群名占用（完成后不可 redeploy，需发起全新部署）。',
+      items: [
+        '目标集群：' + cluster.cluster_name + '（状态目录：' + cluster.state_dir + '）',
+        '影响节点：' + nodesSummary,
+        '清理范围：K8s + etcd + CRI（containerd/docker）+ 受管 Harbor + # rise-deploy cluster hosts 段落；归档本地 STATE_DIR / WORK_DIR 并释放 Web 集群占位。',
+        '安全保留：保留数据盘分区与 /data 挂载（/etc/fstab）、chrony 时间同步及 NFS 导出目录，便于直接发起全新部署。'
+      ],
+      submitText: '确认执行 reset --all'
+    }) : ({
       title: '确认重置 K8s 集群 (reset)',
       warning: '警告：仅重置 Kubernetes 集群（卸载 K8s、kubelet/CNI 与 etcd 并清空 etcd 数据，先自动备份）；Harbor、数据盘挂载与镜像保留。重置后重新部署 (redeploy) 不可修改基础配置。',
       items: [
         '目标集群：' + cluster.cluster_name + '（状态目录：' + cluster.state_dir + '）',
-        '影响节点：' + (cluster.nodes || []).map((n) => n.name + '(' + n.internal_address + ')').join('、'),
+        '影响节点：' + nodesSummary,
         '清理范围：/etc/kubernetes、/etc/ssl/etcd、etcd 数据、Calico 网络状态；保留 Harbor、CRI、PV 数据与 WORK_DIR/pki。',
-        '配置限制：重置后重新部署 (redeploy) 不可修改节点、角色、IP、CIDR、存储与仓库模式等基础配置（仅支持调整 K8s 版本与离线资源路径）；如需变更基础配置，需清理环境后重新发起全新部署。'
+        '配置限制：重置后重新部署 (redeploy) 不可修改节点、角色、IP、CIDR、存储与仓库模式等基础配置（仅支持调整 K8s 版本与离线资源路径）；如需彻底重装，可勾选上方 reset --all。'
       ],
+      submitText: '确认执行 reset'
+    });
+    const initialCopy = buildCopy(forceResetAll);
+    const confirmed = await openDestructiveDialog({
+      mode: 'reset',
+      title: initialCopy.title,
+      warning: initialCopy.warning,
+      items: initialCopy.items,
       clusterName: cluster.cluster_name,
-      submitText: '确认执行 reset',
+      submitText: initialCopy.submitText,
       buttonStyle: 'danger',
+      defaultResetAll: forceResetAll,
+      forceResetAll: forceResetAll,
+      onResetAllChange: buildCopy,
       sshNodes: sshNodes,
       sshRequired: cluster.ssh_auth_mode === 'password'
     });
     if (!confirmed) return;
     if (cluster.ssh_auth_mode === 'password') {
       const missing = sshNodes.filter((n) => !confirmed.credentials['node:' + n.name]);
-      if (missing.length) { notice('密码模式下重置 K8s 集群必须填写全部节点 SSH 密码。', 'error'); return; }
+      if (missing.length) { notice('密码模式下执行重置/清理必须填写全部节点 SSH 密码。', 'error'); return; }
     }
     setBusy(true);
     try {
@@ -2453,15 +2514,21 @@
         state_dir: cluster.state_dir,
         confirm_cluster: confirmed.confirm_cluster,
         purge_etcd: true,
+        reset_all: Boolean(confirmed.reset_all),
         credentials: confirmed.credentials,
         debug: debugEnabled()
       });
       state.job = job; state.offset = 0; state.log = '';
       setWorkspace('deploy'); goStep(3);
       await refreshJobs(); await refreshClusters();
-      notice('K8s 集群重置 (reset) 任务已提交；完成后可在「受管集群与运维」沿用原基础配置执行 redeploy。', 'success');
+      notice(
+        confirmed.reset_all
+          ? '全量清理 (reset --all) 任务已提交；完成后将自动归档本地状态并释放集群名占用，可直接发起全新部署。'
+          : 'K8s 集群重置 (reset) 任务已提交；完成后可在「受管集群与运维」沿用原基础配置执行 redeploy。',
+        'success'
+      );
     } catch (error) {
-      notice('提交 K8s 集群重置失败：' + error.message, 'error');
+      notice('提交重置/清理任务失败：' + error.message, 'error');
     } finally { setBusy(false); }
   }
   async function triggerRedeployCluster(cluster) {
@@ -2926,6 +2993,17 @@
       return;
     }
     if (requested === 'reset') {
+      if (state.job.reset_all) {
+        set('prepare', 'done', '保留系统盘/挂载');
+        const hState = done ? 'done' : (failed ? 'failed' : (stopped ? 'stopped' : (active ? 'running' : 'pending')));
+        const hText = done ? '已清理 Harbor/CRI' : (failed ? '清理失败' : (stopped ? '已停止' : (active ? '清理中' : '待清理')));
+        set('harbor', skipHarbor ? 'skipped' : hState, skipHarbor ? '外部仓库' : hText);
+        if (done) set('k8s', 'done', '全量清理完成');
+        else if (failed) set('k8s', 'failed', '全量清理失败');
+        else if (stopped) set('k8s', 'stopped', '已停止');
+        else if (active) set('k8s', 'running', '全量清理中');
+        return;
+      }
       set('prepare', 'done', '保留底座');
       set('harbor', skipHarbor ? 'skipped' : 'done', skipHarbor ? '外部仓库' : '保留仓库');
       if (done) set('k8s', 'done', '已重置 K8s');
@@ -3109,11 +3187,12 @@
       return;
     }
     const stageLabelMap = {'add-workers': '扩容 Worker', reset: '重置 K8s 集群', redeploy: '重新部署 K8s', resume: '断点续跑', all: '全量交付'};
+    const stageLabelFor = (j) => (j && j.stage === 'reset' && j.reset_all) ? '全量清理 (reset --all)' : (stageLabelMap[j && j.stage] || (j && j.stage) || 'all');
     state.jobs.slice(0, 10).forEach((job) => {
       const button = el('button', '', 'job-item' + (state.job && state.job.id === job.id ? ' active' : ''));
       button.type = 'button';
       const top = el('div', null, 'job-item-top');
-      top.append(el('strong', (job.cluster_name || 'cluster') + ' · ' + (stageLabelMap[job.stage] || job.stage || 'all')));
+      top.append(el('strong', (job.cluster_name || 'cluster') + ' · ' + stageLabelFor(job)));
       const stChipCls = job.state === 'succeeded' ? 'valid' : (['failed', 'interrupted'].indexOf(job.state) >= 0 ? 'invalid' : 'neutral');
       top.append(el('span', job.state, 'status-chip ' + stChipCls));
       button.append(top, el('small', (job.components || 'all') + ' · ' + String(job.id).slice(0, 8)));
@@ -3123,7 +3202,7 @@
     $('job-detail').hidden = !state.job;
     if ($('job-detail-empty')) $('job-detail-empty').hidden = Boolean(state.job);
     if (state.job) {
-      const stageLabel = stageLabelMap[state.job.stage] || (state.job.stage || 'all');
+      const stageLabel = stageLabelFor(state.job);
       $('job-heading').textContent = (state.job.cluster_name ? state.job.cluster_name + ' · ' : '') + '任务 ' + state.job.state + ' · ' + stageLabel;
       const locParts = [];
       if (state.job.runs_dir) locParts.push('运行日志：' + state.job.runs_dir);

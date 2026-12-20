@@ -160,6 +160,8 @@ class WorkbenchUIContractTests(unittest.TestCase):
         self.assertIn('extensionsPanel', APP)
         self.assertIn('expandedNodes', APP)
         self.assertIn('id="destructive-confirm-dialog"', HTML)
+        self.assertIn('id="destructive-reset-all-box"', HTML)
+        self.assertIn('id="reset-all-checkbox"', HTML)
         self.assertIn('id="destructive-confirm-input"', HTML)
         self.assertIn('id="destructive-confirm-submit"', HTML)
         self.assertIn('id="expand-node-device"', HTML)
@@ -167,6 +169,7 @@ class WorkbenchUIContractTests(unittest.TestCase):
         self.assertIn('value="existing"', HTML)
         self.assertIn('value="native"', HTML)
         for token in ('openDestructiveDialog', 'triggerResetCluster', 'triggerRedeployCluster',
+                      'reset_all', '彻底清理 Harbor (reset --all)',
                       '/api/execution/reset-cluster', '/api/execution/redeploy-cluster',
                       '/api/execution/cleanup-node-conflicts', 'triggerCleanupIdleRuntime',
                       'native_path_note', 'baseline-chips', 'applyRecommendedStorage',

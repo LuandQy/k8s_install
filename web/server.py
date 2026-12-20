@@ -333,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(404, 'execution_disabled', '当前服务未连接本机执行器，无法提交集群重置任务。')
             body = self._body()
             required = {'request_id', 'cluster_name', 'confirm_cluster', 'credentials', 'debug'}
-            if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'state_dir', 'purge_etcd'}:
+            if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'state_dir', 'purge_etcd', 'reset_all'}:
                 raise APIError(400, 'invalid_request', '集群重置请求字段不完整或包含不支持的字段。')
             self._send(200, self._execute('reset_cluster', body)); return
         if route == '/api/execution/redeploy-cluster':

@@ -313,7 +313,7 @@
           </div>
         </div>
         <p id="clusters-status" class="muted">连接执行器后可查看已有集群、一键对接独立 Harbor 部署 K8s、执行 Worker 扩容、重置 K8s 集群 (reset) 或重新部署 K8s (redeploy)。</p>
-        <div class="lifecycle-hint"><strong>运维操作说明：</strong>已部署集群（<code>complete</code>）支持「扩容 Worker」或「重置 K8s 集群 (reset)」；<strong>reset 仅重置 Kubernetes 集群（清理 K8s 与 etcd，保留 Harbor、数据盘挂载与 PKI）</strong>，重置后自动解锁「重新部署 (redeploy)」。<strong>配置限制：重置后重新部署不可修改基础配置</strong>（节点、角色、IP、CIDR、存储与仓库模式均沿用原集群，仅可调整目标 K8s 版本与离线资源路径）；如需更改基础配置，请清理环境后重新发起全新部署。独立 Harbor 集群支持一键「对接此 Harbor 部署 K8s」。</div>
+        <div class="lifecycle-hint"><strong>运维操作说明：</strong>已部署集群（<code>complete</code>）支持「扩容 Worker」或「重置 K8s 集群 (reset)」；<strong>默认 reset 仅重置 Kubernetes 集群（清理 K8s 与 etcd，保留 Harbor、数据盘挂载与 PKI）</strong>，重置后自动解锁「重新部署 (redeploy)」（不可修改基础配置）。如需彻底重装或变更基础配置，可在重置弹窗勾选 <strong><code>reset --all</code> 全量清理</strong>（连同 CRI、Harbor、受管 hosts 与本地状态一并清理并自动释放集群名，独立 Harbor 同样支持）。独立 Harbor 集群支持一键「对接此 Harbor 部署 K8s」。</div>
         <div id="clusters-list" class="clusters-list"></div>
 
         <section id="worker-expand-section" class="worker-expand-section" hidden>
@@ -417,6 +417,12 @@
     <div class="destructive-body">
       <p id="destructive-warning" class="validation-error"></p>
       <ul id="destructive-list" class="destructive-list"></ul>
+      <div id="destructive-reset-all-box" class="field destructive-extra" hidden>
+        <div class="checkbox-field">
+          <input id="reset-all-checkbox" type="checkbox">
+          <label for="reset-all-checkbox">彻底清理全部组件（<code>reset --all</code>：连同 CRI、Harbor、hosts 与本地状态一起清理，释放集群名以便全新部署）</label>
+        </div>
+      </div>
       <div id="destructive-redeploy-fields" class="field-grid destructive-extra" hidden>
         <div class="field"><label for="redeploy-kube-version">目标 Kubernetes 版本（留空沿用原版本）</label><select id="redeploy-kube-version"></select></div>
         <div class="field"><label for="redeploy-artifact-file">随包离线目录或历史归档路径（留空沿用原路径）</label><input id="redeploy-artifact-file" type="text" autocomplete="off"></div>

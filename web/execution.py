@@ -623,10 +623,12 @@ class CLIRunner:
             environment['RISE_ALLOW_FORMAT'] = 'true'
             environment['RISE_CONFIRM_CLUSTER'] = job['cluster_name']
         if stage == 'reset':
-            emit(('[web] stage reset\n').encode('utf-8'))
+            emit(('[web] stage reset --all\n' if job.get('reset_all') else '[web] stage reset\n').encode('utf-8'))
             argv = ['/bin/bash', '--noprofile', '--norc', str(self.project / 'deploy.sh'),
                     'reset', '--env', job['config_path'], '--confirm-reset', job['confirm_token']]
-            if job.get('purge_etcd', True):
+            if job.get('reset_all'):
+                argv.append('--all')
+            elif job.get('purge_etcd', True):
                 argv.append('--purge-etcd')
             if job.get('debug'):
                 argv.append('--debug')
@@ -1366,8 +1368,18 @@ class ExecutionService:
             with self.lock:
                 job = self.jobs[identifier]
                 state = 'succeeded' if rc == 0 else ('stopped' if rc == 130 and job['stop_requested'] else 'failed')
+                if state == 'succeeded' and job.get('stage') == 'reset' and job.get('reset_all'):
+                    claim_path = self.claims_dir / (job['cluster_name'] + '.json')
+                    try:
+                        if claim_path.exists() or claim_path.is_symlink():
+                            claim_path.unlink()
+                    except OSError:
+                        pass
+                    success_msg = '全量清理 (reset --all) 已完成，已归档本地状态并释放集群占用；可直接发起全新部署。'
+                else:
+                    success_msg = 'CLI 全流程已完成；请核对最终验收回执。'
                 job.update(state=state, exit_code=rc, updated_at=stamp(), message={
-                    'succeeded': 'CLI 全流程已完成；请核对最终验收回执。',
+                    'succeeded': success_msg,
                     'stopped': 'CLI 已在阶段边界停止，已完成步骤和数据保留，不代表回滚。',
                     'failed': 'CLI 返回失败，保留原配置和回执；请先核查再通过 CLI 处理。'}[state])
                 self._save(job)
@@ -1993,6 +2005,7 @@ class ExecutionService:
             'pending_expansion': pending_expansion,
             'expandable': dep_status == 'complete' and not pending_expansion and components != 'harbor',
             'resettable': dep_status in ('complete', 'running', 'interrupted') and not pending_expansion and components != 'harbor' and has_reset_receipt,
+            'resettable_all': dep_status in ('complete', 'running', 'interrupted', 'reset') and not pending_expansion and has_reset_receipt,
             'redeployable': dep_status == 'reset' and etcd_cleared and not pending_expansion and components != 'harbor',
             'nodes': [{'name': n['name'], 'address': n['address'], 'internal_address': n['internal_address'],
                        'arch': n['arch'], 'os': n['os'], 'roles': n['roles']} for n in parsed['nodes']],
@@ -2201,7 +2214,7 @@ class ExecutionService:
 
     def reset_cluster(self, body):
         required_keys = {'request_id', 'cluster_name', 'confirm_cluster', 'credentials', 'debug'}
-        if not isinstance(body, dict) or not required_keys <= set(body) or set(body) - required_keys - {'state_dir', 'purge_etcd'}:
+        if not isinstance(body, dict) or not required_keys <= set(body) or set(body) - required_keys - {'state_dir', 'purge_etcd', 'reset_all'}:
             fail(400, 'invalid_request', '集群重置请求字段不完整或包含不支持的字段。')
         identifier = body['request_id']
         if not isinstance(identifier, str) or not UUID.fullmatch(identifier):
@@ -2214,6 +2227,9 @@ class ExecutionService:
         purge_etcd = body.get('purge_etcd', True)
         if type(purge_etcd) is not bool:
             fail(400, 'invalid_request', 'purge_etcd 必须是布尔值。')
+        reset_all = body.get('reset_all', False)
+        if type(reset_all) is not bool:
+            fail(400, 'invalid_request', 'reset_all 必须是布尔值。')
         confirm_cluster = body['confirm_cluster']
         if not isinstance(confirm_cluster, str) or not confirm_cluster:
             fail(400, 'confirmation_required', '必须输入目标集群名称确认重置操作。')
@@ -2223,10 +2239,17 @@ class ExecutionService:
         state_dir, summary, existing = self._find_managed_cluster(cluster, body.get('state_dir'))
         if summary['pending_expansion']:
             fail(409, 'expansion_pending', '该集群存在未完成的扩容标记，请先通过 CLI 核查。')
-        if summary['components'] == 'harbor':
-            fail(400, 'unsupported_operation', '仅 Harbor 部署不支持 reset（reset 只卸载 K8s 与 etcd）。')
-        if not summary['resettable']:
-            fail(409, 'cluster_not_resettable', '当前集群状态（%s）或回执记录不允许执行 reset。' % summary['deployment_status'])
+        if reset_all:
+            if not summary['resettable_all']:
+                fail(409, 'cluster_not_resettable', '当前集群状态（%s）或回执记录不允许执行全量清理 (reset --all)。' % summary['deployment_status'])
+            purge_etcd = True
+            confirm_token = 'RESET-ALL:' + cluster
+        else:
+            if summary['components'] == 'harbor':
+                fail(400, 'unsupported_operation', '仅 Harbor 部署不支持默认 reset（请使用全量清理 reset --all）。')
+            if not summary['resettable']:
+                fail(409, 'cluster_not_resettable', '当前集群状态（%s）或回执记录不允许执行 reset。' % summary['deployment_status'])
+            confirm_token = ('RESET-AND-PURGE-ETCD:' if purge_etcd else 'RESET:') + cluster
 
         creds = body['credentials']
         if not isinstance(creds, dict):
@@ -2250,10 +2273,9 @@ class ExecutionService:
             else:
                 node['password_env'] = ''
 
-        confirm_token = ('RESET-AND-PURGE-ETCD:' if purge_etcd else 'RESET:') + cluster
         binding = {'op': 'reset_cluster', 'request_id': identifier, 'cluster_name': cluster,
                    'state_dir': str(state_dir), 'confirm_cluster': cluster,
-                   'purge_etcd': purge_etcd, 'debug': body['debug']}
+                   'purge_etcd': purge_etcd, 'reset_all': reset_all, 'debug': body['debug']}
         with self.lock:
             if identifier in self.jobs:
                 return self._verify_idempotency(identifier, binding)
@@ -2280,7 +2302,8 @@ class ExecutionService:
                 private_write(directory / 'output.log', b'')
                 now = stamp()
                 job = {'id': identifier, 'state': 'queued', 'cluster_name': cluster, 'created_at': now, 'updated_at': now,
-                       'exit_code': None, 'stop_requested': False, 'message': '已提交集群重置 (reset) 任务。',
+                       'exit_code': None, 'stop_requested': False,
+                       'message': '已提交全量清理 (reset --all) 任务。' if reset_all else '已提交集群重置 (reset) 任务。',
                        'config_sha256': hashlib.sha256(encoded(binding)).hexdigest(),
                        'config_path': str(config_path),
                        'state_dir': str(state_dir), 'work_dir': existing['settings'].get('WORK_DIR', ''),
@@ -2289,6 +2312,7 @@ class ExecutionService:
                        'operation': 'reset', 'stage': 'reset', 'debug': body['debug'],
                        'log_level': 'debug' if body['debug'] else 'info',
                        'purge_etcd': purge_etcd,
+                       'reset_all': reset_all,
                        'confirm_token': confirm_token,
                        'binding': binding}
                 self.jobs[identifier] = job
