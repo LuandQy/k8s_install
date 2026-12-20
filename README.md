@@ -211,7 +211,7 @@ access -> prepare -> deps -> services-init -> services-verify
 | `access` | 控制端并发探针 | 验证节点 SSH（支持 `bootstrap`/`key`/`password`）、`sudo -n` 与主机身份唯一性，并分发控制端公钥。 |
 | `prepare` / `init` | [rise_prepare.yaml](kk-project/playbooks/rise_prepare.yaml) | 渲染配置后并发写入 `/etc/hosts`、初始化存储（[storage.sh](kk-project/roles/rise/storage/files/storage.sh)）、锁定运行内核与内核包并预装 `nerdctl` 2.2.1。 |
 | `deps` | [rise_deps.yaml](kk-project/playbooks/rise_deps.yaml) | 下发静态 `busybox`、安装对应 `DEPS_MODE` 离线 OS 依赖包并校验全部核心命令就绪。 |
-| `services-init` / `services-verify` | [rise_services.yaml](kk-project/playbooks/rise_services.yaml) | 配置并验收 `chrony` 时间同步及可选 `NFS`（默认导出 `no_root_squash`）与临时挂载读写，产出 `services-evidence.json`。 |
+| `services-init` / `services-verify` | [rise_services.yaml](kk-project/playbooks/rise_services.yaml) | 配置并验收 `chrony` 时间同步及可选 `NFS`（默认导出 `no_root_squash`）与临时挂载读写，产出 `services-evidence.json`。旧受管配置自动接管，满足条件的现场 NFS 导出跳过覆写，非受管 `chrony`/`nerdctl` 覆盖前自动保留 `.before-rise*` 备份。 |
 | `harbor-install` | `create_harbor.yaml` + [rise_registry_ca.yaml](kk-project/playbooks/rise_registry_ca.yaml) | 部署受管 Harbor（单机或 `ha-harbor` 占位复制拓扑）并同步 Harbor CA 至相关节点。 |
 | `harbor-projects` / `images-import` / `images-verify` | 控制端 + `import_images.yaml` | 受管/外部 Harbor 创建公开项目，通用 OCI 仓库（`external-registry`）走标准 `/v2/` 检查；当启用上传时推送所选版本与架构镜像，并校验 Manifest Digest 与目标平台架构一致。 |
 | `k8s-install` | `create_k8s.yaml` + [rise_pki.yaml](kk-project/playbooks/rise_pki.yaml) + [rise_verify.yaml](kk-project/playbooks/rise_verify.yaml) | 在 `lib/kk-ops.sh` 渲染并核验后并发安装 `etcd`、`containerd`、Kubernetes 控制面与工作节点、Calico 与 OpenEBS LocalPV。 |
@@ -292,12 +292,11 @@ sudo bash deploy.sh add-workers --nodes workers.env --state-dir "runtime/cli/<�
 **1. 打包增量更新包与校验文件（制包端）**
 
 ```bash
-# 打包热代码增量包（自动排除 assets/、runtime/、.git、测试缓存与 macOS 扩展属性，属主归一为 root:root）
+# 打包热代码增量包（自动排除 assets/、runtime/、.git、测试缓存与 macOS 扩展属性，属主归一为 root:root，并自动刷新输出目录 SHA256SUMS）
 bash tools/pack-release.sh --mode app --name delivery-v4.0.10 --output ../release-v4.0.10
 
-# 生成或刷新校验清单（Linux 用 sha256sum，macOS 用 shasum -a 256）
-cd ../release-v4.0.10
-sha256sum delivery-v4.0.10-app.tar.gz > SHA256SUMS
+# 复核自动生成的校验清单
+(cd ../release-v4.0.10 && cat SHA256SUMS)
 ```
 
 > 如需给全新现场一次交付完整离线介质，改为 `--mode full`（生成包含 `assets/` 的完整包）；仅同步冷资产底座时用 `--mode assets`。
