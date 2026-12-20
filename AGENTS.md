@@ -44,6 +44,10 @@
   - 容器内 HTTP/TLS 探测禁止调用 Debian 静态 glibc 版 `busybox wget`（跨 glibc 会触发 NSS `dlopen` SIGSEGV 139），统一复用随包 `curl` 并带齐 `libc` 同目录 NSS 库（`libnss_files.so.2`、`libnss_dns.so.2`、`libresolv.so.2`）。
   - 异构多架构混部须在前置阶段降级或提示（如 `cross-node` 自动降级 `selected-node`），不能跑到最后一步才中断。
 - **先做减法再打补丁**：若某个自研胶水层反复出边缘坑，优先评估删减或回归原生能力，不层层叠加兼容分支。
+- **第一性原理优于症状补丁（Root-Cause Design Over Symptom Patching）**：遇到反复出现的时序、竞态或清理问题时，禁止条件反射式地叠加 `sleep`、重试循环、`if` 特判或人工清理补丁接口；动手前先拷问三件事：
+  1. **参数/机制是否适配离线内网场景**：例如离线局域网 NTP 直接配置 `iburst minpoll 4 maxpoll 6`（16s–64s 轮询）并主动 `chronyc burst 4/4` / `makestep`，从根上消灭公网默认 256s–1024s 指数退避，而不是靠拉长等待时间硬等。
+  2. **能否从结构上消灭竞态与对称性漏改**：受管目录、软链、drop-in、hosts 标记统一收口到单一声明式清单 `configs/managed-resources.json`（创建/核验/清理/回归四端共读）；避免多执行器共享同一会被删建的临时路径；运行态占用优先由进程锁推导，减少易残留的静态占位文件。
+  3. **校验是否直接断言业务结果而非内部过程符号**：例如 NTP 验收直接校验 `chronyc -n -c tracking` 的参考源 IP、时钟偏移阈值与 Leap Normal，而非依赖 `chronyc sources` 瞬态 `^*` 文本符号。
 
 ## 6. 收尾自检清单（Definition of Done）
 
