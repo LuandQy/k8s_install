@@ -8,6 +8,23 @@ command -v chronyc >/dev/null
 command -v chronyd >/dev/null
 config=/etc/chrony.conf; unit=chronyd
 if [ -d /etc/chrony ]; then config=/etc/chrony/chrony.conf; unit=chrony; fi
+
+source_selected() {
+    local out="$1"
+    if [ "$kind" = client ]; then
+        printf '%s\n' "$out" | awk -v expected="$sources" '$1=="^*" && $2==expected {ok=1} END {exit !ok}'
+    elif [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
+        printf '%s\n' "$out" | awk '$1=="^*" {ok=1} END {exit !ok}'
+    else
+        return 0
+    fi
+}
+
+needs_selected_source=false
+if [ "$kind" = client ] || [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
+    needs_selected_source=true
+fi
+
 if [ "$kind" != existing ]; then
     test ! -L "$config"
     tmp=$(mktemp "${config}.rise.XXXXXX")
@@ -44,6 +61,12 @@ if [ "$kind" != existing ]; then
             systemctl restart "$unit" >&2
         else
             systemctl enable --now "$unit" >&2
+            # If config is unchanged but chrony backed off (e.g. Poll=8 / Reach=0),
+            # restart to clear exponential backoff and trigger iburst immediately.
+            if [ "$needs_selected_source" = true ] && ! source_selected "$(chronyc -n sources 2>/dev/null || true)"; then
+                printf '[INFO] chrony 配置未变但尚未选中目标时间源，强制重启以清除退避并触发快速同步\n' >&2
+                systemctl restart "$unit" >&2
+            fi
         fi
     else
         cmp -s "$config" "$tmp" || { echo 'NTP 配置与计划不一致，请显式重跑 services-init' >&2; exit 1; }
@@ -113,23 +136,16 @@ else
     fi
 fi
 printf 'tracking=%s\n' "$tracking"
-source_selected() {
-    local out="$1"
-    if [ "$kind" = client ]; then
-        printf '%s\n' "$out" | awk -v expected="$sources" '$1=="^*" && $2==expected {ok=1} END {exit !ok}'
-    elif [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
-        printf '%s\n' "$out" | awk '$1=="^*" {ok=1} END {exit !ok}'
-    else
-        return 0
-    fi
-}
 selected=$(chronyc -n sources)
-if [ "$kind" = client ] || [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
+if [ "$needs_selected_source" = true ]; then
     source_ready=false
     for ((attempt=1; attempt<=20; attempt++)); do
         if source_selected "$selected"; then
             source_ready=true
             break
+        fi
+        if [ "$attempt" -eq 1 ] && [ "$action" = apply ] && [ "$kind" != existing ]; then
+            chronyc burst 4/4 >/dev/null 2>&1 || true
         fi
         if [ "$attempt" -lt 20 ]; then
             printf '[等待时间源选中 %s/20] 当前尚未出现 ^*，2s 后重试\n' "$attempt" >&2

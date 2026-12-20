@@ -883,6 +883,8 @@ print_delivery_summary
         ntp_sh = (ROOT / 'kk-project' / 'roles' / 'rise' / 'ntp' / 'files' / 'ntp.sh').read_text(encoding='utf-8')
         self.assertIn('source_selected()', ntp_sh)
         self.assertIn('for ((attempt=1; attempt<=20; attempt++))', ntp_sh)
+        self.assertIn('chronyc burst 4/4', ntp_sh)
+        self.assertIn('强制重启以清除退避并触发快速同步', ntp_sh)
 
         defaults_tasks = (ROOT / 'kk-project' / 'roles' / 'defaults' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
         self.assertIn('flock -w 30 9', defaults_tasks)
