@@ -1,7 +1,17 @@
-"""Static hygiene, syntax, permission, and native-reset contract guard tests.
+"""Static hygiene, syntax, permission, CLI/Web parity, and native-reset contract guards.
+
+Upstream kk-project/ minimal patch registry (re-apply when upgrading KubeKey v4.x):
+  1. roles/native/root/tasks/main.yaml: chmod 1777 /tmp/kubekey "$TMP_DIR" (sudo SFTP fetch).
+  2. roles/uninstall/kubernetes/tasks/kubernetes.yaml: exact pkill -9 -x instead of pgrep -f.
+  3. roles/image-registry/{harbor,push}, roles/precheck/image-registry/network,
+     roles/kubernetes/{sync-etcd-config,upgrade-kubernetes}: internal curl adds --noproxy '*'.
+  4. roles/uninstall/image-registry/{meta/main.yaml,harbor/tasks/main.yaml}: HA keepalived
+     uninstall condition gt 1 (not lt 1); symlink data_dir cleans contents without unlinking mount.
+  5. playbooks/{delete_cluster,delete_registry}.yaml & roles/uninstall/cri/meta/main.yaml:
+     delete.cri=true + delete.image_registry=true also uninstalls Docker/CRI on Harbor nodes.
 
 Run from delivery-v4.0.10:
-  PATH="/opt/homebrew/bin:$PATH" python3 -m unittest tests.test_static_hygiene -v
+  bash tools/verify-dev.sh
 """
 import os
 from pathlib import Path
@@ -152,6 +162,33 @@ class StaticHygieneTests(unittest.TestCase):
         self.assertTrue(stat.S_IMODE(bin_file.stat().st_mode) & stat.S_IXUSR)
         self.assertFalse(stat.S_IMODE(sha_file.stat().st_mode) & stat.S_IXUSR)
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+
+    def test_cli_and_web_subcommand_parity_and_packaging_excludes(self):
+        deploy_sh = (ROOT / 'deploy.sh').read_text(encoding='utf-8')
+        exec_py = (ROOT / 'web' / 'execution.py').read_text(encoding='utf-8')
+        pack_sh = (ROOT / 'tools' / 'pack-release.sh').read_text(encoding='utf-8')
+
+        # Top-level subcommands dispatched in deploy.sh must either be explicitly CLI-only
+        # or have a corresponding ExecutionService handler in web/execution.py.
+        subcmds = set(re.findall(r'^if \[ "\$\{1:-\}" = ([a-z0-9-]+) \]; then', deploy_sh, re.MULTILINE))
+        cli_only_allowlist = {'cli', 'web', 'preflight'}
+        web_handler_map = {
+            'artifact-sha256': 'def artifact_sha256(',
+            'reset': 'def reset_cluster(',
+            'redeploy': 'def redeploy_cluster(',
+            'add-workers': 'def expand_workers(',
+        }
+        for cmd in sorted(subcmds - cli_only_allowlist):
+            self.assertIn(
+                cmd,
+                web_handler_map,
+                msg=f'deploy.sh subcommand {cmd!r} is missing from Web parity map (add Web support or document in cli_only_allowlist)',
+            )
+            self.assertIn(web_handler_map[cmd], exec_py, msg=f'web/execution.py missing {web_handler_map[cmd]} for {cmd}')
+
+        # Customer release packages must exclude internal AGENTS.md
+        self.assertIn('--exclude="${BASE_NAME}/AGENTS.md"', pack_sh)
+        self.assertTrue((ROOT / 'AGENTS.md').is_file())
 
 
 if __name__ == '__main__':

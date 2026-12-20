@@ -1,0 +1,44 @@
+# Delivery 协作与工程规范
+
+适用于当前仓库（`https://github.com/LuandQy/k8s_install`）。本文件只定长期边界、工程原则与验证入口；具体防回退断言与上游 `kk-project/` 补丁清单见 `tests/test_static_hygiene.py`。
+
+## 1. 防跑偏硬边界（Non-Negotiables）
+
+- **信任模型**：面向可信内网的 `root`/`sudo` 管理员工具。只保留防误操作护栏（`ensure_root` 自动提权、破坏性操作二次确认、`flock` 互斥、日志 `[REDACTED]` 脱敏），**不加回**重防御（Web Token、`Origin`/`Host` 拦截、双进程提权、源码指纹锁）。
+- **冷热分离与 Git 边界**：冷资产归口 `assets/` 并固化为只读底座，支持 `RISE_ASSETS_DIR` / `--assets-dir` 外置；Git 仅托管热代码，严禁提交 `assets/`、`runtime/`、`cluster-vars.env` 或大归档包。
+- **核心架构主线**：保持 `assets/artifact/kubekey/` 目录化免解压 + 按需校验、Harbor 与 K8s 并行编排、`DEPS_MODE=bundle` 与静态工具优先；新增独立前置能力走 `extensions/` 插件，不耦合进 KubeKey 主流程。
+- **运行态收口**：CLI 与 Web 运行产物统一写入 `runtime/`（支持环境变量/参数覆写），不把日志或续跑证据默认放到 `/tmp`。
+- **客户单文档与安全门禁**：客户交付包保持单 `README.md`（不建 `docs/`，打包自动排除 `AGENTS.md`）；不硬编码测试机 IP，执行 `reset`/`redeploy`/清盘等不可逆动作前必须先确认。
+
+## 2. 防屎山工程原则（Code & Architecture Discipline）
+
+- **原生优先，拒绝重复造轮子**：凡上游 KubeKey 原生已提供的能力（如 `playbooks/delete_cluster.yaml`、`delete_registry.yaml`），优先直接委托调用并仅对上游真实缺陷做最小补丁，不另写平行脚本。外层封装只承担最小不可替代职责（安全门禁、状态/回执与占位管理、Web/CLI 统一适配）。
+- **Web 优先，CLI/Web 同源对称**：现场绝大多数操作在 Web 端完成。新增或调整核心运维能力时，必须同步闭环 **Web 后端 + Web 前端**，并复用同一条 CLI/状态机链路（由 `tests/test_static_hygiene.py` 守卫顶层子命令对称性）。
+- **生命周期闭环**：每次改动状态机或清理/重装逻辑，必须同步核对 **断点续跑（`resume`）**、**保留底座重装（`redeploy`）** 与 **彻底清零重来（`reset --all` 归档状态并自动释放 claim）** 三条路径，并守住 `/data` 挂载与宿主机基础服务不被破坏。
+- **交付即防呆，坑点测试化**：离线包跨机拷贝、代理、跨架构（`amd64`/`arm64`）等现场高频问题在执行入口做幂等自愈（如 `normalize_delivery_permissions`、自动 SHA256、`--noproxy '*'`），并把踩过的真实缺陷固化到 `tests/` 回归测试。
+- **先删后加，拒绝补丁叠补丁**：替换旧实现时直接删除死代码、冗余参数与无用分支，不保留两套并存实现，不做无依据的过度抽象。
+
+## 3. 模块职责与搜索边界
+
+- **搜索禁区**：严禁对仓库根目录做无范围全文搜索（`assets/` 约 9.2 GB 会导致超时）；所有 `grep`/检索限定在 `deploy.sh`、`lib/`、`web/`、`kk-project/`、`tools/`、`tests/`。
+- **职责分层**：
+  - `deploy.sh` / `reset.sh` / `redeploy.sh` / `scale-worker.sh`：CLI 路由与安全门禁。
+  - `lib/workflow.sh` / `lib/common.sh` / `lib/*.sh`：阶段状态机、运行时权限自愈与共享基础函数。
+  - `kk-project/`：KubeKey 编排与最小上游补丁（升级 KubeKey v4.x 时按 `tests/test_static_hygiene.py` 顶部清单重打）。
+  - `web/server.py` / `web/execution.py` / `web/static/`：Web API、内置执行器与 Vercel Geist 浅色工作台（禁止 HTML/JS 内联 `style="..."`）。
+  - `extensions/`：可插拔前置扩展；`tools/`：开发自检与发版打包工具。
+
+## 4. 协作节奏与验证入口
+
+- **改动节奏**：小范围明确改动直接落地；大范围重构或架构取舍先给简明方案再动手。
+- **环境提示**：本机为 macOS（Homebrew Bash 5.3 在 `/opt/homebrew/bin/bash`，系统 `/bin/bash` 为 3.2 且无 `/etc/os-release`），Linux 专属用例失败属环境边界。
+- **一键自检**：每次改动后运行 `bash tools/verify-dev.sh`（串联语法检查、全量 `unittest` 与缓存清理）；热代码发版使用 `bash tools/pack-release.sh --mode app`。
+- **文档约束**：`README.md` 避免破折号（`—`/`–`/` -- `），由 `tests/test_docs_consistency.py` 守卫。
+
+## 5. 收尾自检清单（Definition of Done）
+
+- [ ] 优先复用上游与现有链路，无平行造轮子、无死代码或双套兼容胶水
+- [ ] 核心运维能力已同步 Web + CLI，且 `resume` / `redeploy` / `reset --all` 闭环无占位残留
+- [ ] 新增或修复的真实缺陷已固化进 `tests/` 回归或静态卫生断言
+- [ ] `bash tools/verify-dev.sh` 全部通过，工作区无 `.test-tmp` / `__pycache__` / `.DS_Store`
+- [ ] 涉及发版时已执行 `tools/pack-release.sh --mode app` 并刷新 `SHA256SUMS`
