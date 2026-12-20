@@ -35,10 +35,20 @@
 - **一键自检**：每次改动后运行 `bash tools/verify-dev.sh`（串联语法检查、全量 `unittest` 与缓存清理）；热代码发版使用 `bash tools/pack-release.sh --mode app`。
 - **文档约束**：`README.md` 避免破折号（`—`/`–`/` -- `），由 `tests/test_docs_consistency.py` 守卫。
 
-## 5. 收尾自检清单（Definition of Done）
+## 5. 实机验收与防“修不完”铁律
+
+- **QA 期间冻结范围**：进入实机全流程验收后只修 P0/P1 阻断项，禁止夹带新功能或结构重构；先锁定已实机跑通的 OS 与同构架构基线，未实机覆盖的组合明确标注边界，不靠脑补追求一次全覆盖。
+- **同类问题全仓横扫**：实机每暴露一个运行时缺陷（路径写死、代理、权限、静态工具、多架构），必须全仓 `grep` 同类写法一次清零并补回归断言，拒绝单点打补丁导致多轮返工。
+- **跨发行版与多架构底线**：
+  - 资产路径一律走 `resolve_asset_subpath` / `lib/assets_path.py`，严禁硬编码 `$ROOT/tools/` 或 `$ROOT/artifact/`。
+  - 容器内 HTTP/TLS 探测禁止调用 Debian 静态 glibc 版 `busybox wget`（跨 glibc 会触发 NSS `dlopen` SIGSEGV 139），统一复用随包 `curl` 并带齐 `libc` 同目录 NSS 库（`libnss_files.so.2`、`libnss_dns.so.2`、`libresolv.so.2`）。
+  - 异构多架构混部须在前置阶段降级或提示（如 `cross-node` 自动降级 `selected-node`），不能跑到最后一步才中断。
+- **先做减法再打补丁**：若某个自研胶水层反复出边缘坑，优先评估删减或回归原生能力，不层层叠加兼容分支。
+
+## 6. 收尾自检清单（Definition of Done）
 
 - [ ] 优先复用上游与现有链路，无平行造轮子、无死代码或双套兼容胶水
 - [ ] 核心运维能力已同步 Web + CLI，且 `resume` / `redeploy` / `reset --all` 闭环无占位残留
-- [ ] 新增或修复的真实缺陷已固化进 `tests/` 回归或静态卫生断言
+- [ ] 新增或修复的真实缺陷已固化进 `tests/` 回归或静态卫生断言，且同类写法已全仓横扫
 - [ ] `bash tools/verify-dev.sh` 全部通过，工作区无 `.test-tmp` / `__pycache__` / `.DS_Store`
 - [ ] 涉及发版时已执行 `tools/pack-release.sh --mode app` 并刷新 `SHA256SUMS`
