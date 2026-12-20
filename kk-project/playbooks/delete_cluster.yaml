@@ -46,3 +46,7 @@
     - role: uninstall/image-registry
       when:
        - .delete.image_registry
+    - role: uninstall/cri
+      when:
+       - .delete.image_registry
+       - .delete.cri

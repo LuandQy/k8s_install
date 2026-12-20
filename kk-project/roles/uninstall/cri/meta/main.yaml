@@ -4,7 +4,8 @@ dependencies:
     when: .cri.container_manager | eq "containerd"
 
   - role: uninstall/cri/docker
-    when: .cri.container_manager | eq "docker"
+    when:
+      - or (.cri.container_manager | eq "docker") (and (.delete.image_registry | default false) (.groups.image_registry | default list | has .inventory_hostname))
 
   - role: uninstall/cri/crictl
 

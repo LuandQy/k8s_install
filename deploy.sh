@@ -75,7 +75,7 @@ status [--state-dir 路径]：只读查看本地记录，不加载配置或连�
 --debug：输出 DEBUG、完整命令追踪与失败位置；日志不脱敏，可能包含凭据。
 --log-level quiet|info|debug：日志级别，默认 info；quiet 只输出错误。
 重新部署: ./deploy.sh redeploy [--env 文件] [--kubernetes 版本] [--artifact 归档] [--sha256 摘要] --confirm-redeploy <集群名> [--preview]
-删除: ./deploy.sh reset [--env 文件] --confirm-reset <RESET-AND-PURGE-ETCD:集群名|RESET:集群名> [--preview]
+删除: ./deploy.sh reset [--env 文件] [--all] --confirm-reset <RESET-AND-PURGE-ETCD:集群名|RESET-ALL:集群名> [--preview]
 扩容: ./deploy.sh add-workers --nodes workers.env [--state-dir runtime/cli/rise/state] [--allow-format --confirm-cluster <集群名>] [--preview]
 默认禁止未授权磁盘格式化；非交互 format/auto 必须同时传入 --allow-format 与 --confirm-cluster <集群名>。
 USAGE

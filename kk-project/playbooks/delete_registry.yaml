@@ -16,6 +16,9 @@
    - image_registry
   roles:
     - role: uninstall/image-registry
+    - role: uninstall/cri
+      when:
+        - .delete.cri
   post_tasks:
     - name: DeleteImageRegistry | Clean up local DNS configuration files
       ignore_errors: true

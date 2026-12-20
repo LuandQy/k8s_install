@@ -14,4 +14,11 @@
 - name: Harbor | Remove Harbor data directory
   when: .delete.data | default false
   command: |
-    rm -rf {{ .image_registry.harbor.data_dir }}
+    DATA_DIR="{{ .image_registry.harbor.data_dir }}"
+    if [ -L "$DATA_DIR" ]; then
+      if [ -d "$DATA_DIR" ]; then
+        find "$DATA_DIR/" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+      fi
+    else
+      rm -rf "$DATA_DIR"
+    fi

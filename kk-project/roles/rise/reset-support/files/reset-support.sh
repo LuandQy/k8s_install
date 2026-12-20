@@ -71,5 +71,37 @@ case "$action" in
     fi
     printf '[OK] K8s/etcd 已卸载，Harbor 与挂载保留\n'
     ;;
+ cleanup_all)
+    if [ -f /etc/hosts ]; then
+        tmp_hosts=$(mktemp /etc/.hosts.rise-reset.XXXXXX)
+        awk '!/# rise-deploy cluster([[:space:]]|$)/' /etc/hosts > "$tmp_hosts"
+        chmod 0644 "$tmp_hosts"
+        mv -f "$tmp_hosts" /etc/hosts
+    fi
+    rm -f /etc/systemd/system/kubelet.service.d/rise-data.conf
+    rmdir /etc/systemd/system/kubelet.service.d 2>/dev/null || true
+    rm -rf /etc/kubekey/rise
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload 2>/dev/null || true
+    fi
+    printf '[OK] 已清理 rise hosts 标记、kubelet drop-in 与节点标记（保留 /data 挂载与 chrony/NFS）\n'
+    ;;
+ verify_all)
+    if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then
+        ! systemctl is-active --quiet kubelet
+    fi
+    if [[ "$roles" = *,etcd,* ]]; then
+        ! systemctl is-active --quiet etcd
+        if [ "$purge" = true ] && [ -d /var/lib/etcd ]; then test -z "$(ls -A /var/lib/etcd)"; fi
+    fi
+    if [[ "$roles" = *,registry,* ]]; then
+        ! systemctl is-active --quiet harbor
+        ! systemctl is-active --quiet docker
+    fi
+    if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* || "$roles" = *,registry,* ]]; then
+        ! systemctl is-active --quiet containerd
+    fi
+    printf '[OK] 全量清理验收通过（K8s/etcd/CRI/Harbor/hosts 已清理）\n'
+    ;;
  *) exit 1;;
 esac

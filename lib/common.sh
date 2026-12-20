@@ -40,6 +40,29 @@ refresh_assets_env() {
         esac
     fi
 }
+normalize_delivery_permissions() {
+    [ "${_RISE_PERMS_NORMALIZED:-0}" != 1 ] || return 0
+    _RISE_PERMS_NORMALIZED=1
+    export _RISE_PERMS_NORMALIZED
+    if [ -w "$ROOT" ]; then
+        find "$ROOT" \
+            \( -path "$ROOT/assets" -o -path "$ROOT/runtime" -o -path "$ROOT/.git" -o -path "$ROOT/.test-tmp" \) -prune -o \
+            -type f -name '*.sh' ! -perm -u+x -exec chmod a+rx {} + 2>/dev/null || true
+    fi
+    local assets_base arch_dir tool_file
+    assets_base="$(resolve_assets_dir)"
+    for arch_dir in "$assets_base/tools/amd64" "$assets_base/tools/arm64" "$ROOT/tools/amd64" "$ROOT/tools/arm64"; do
+        [ -d "$arch_dir" ] && [ -w "$arch_dir" ] || continue
+        for tool_file in "$arch_dir"/*; do
+            [ -f "$tool_file" ] && [ -w "$tool_file" ] && [ ! -x "$tool_file" ] || continue
+            case "${tool_file##*/}" in
+                *.sha256|SHA256SUMS|*.txt|*.md|*.json|*.yaml|*.yml|*.env) continue ;;
+            esac
+            chmod a+rx "$tool_file" 2>/dev/null || true
+        done
+    done
+}
+normalize_delivery_permissions
 refresh_assets_env
 [ ! -f "$ROOT/lib/extensions.sh" ] || . "$ROOT/lib/extensions.sh"
 # 日志级别：RISE_LOG_LEVEL=quiet|info|debug（默认 info）。

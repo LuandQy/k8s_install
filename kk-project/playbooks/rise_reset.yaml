@@ -1,4 +1,5 @@
 ---
+# Thin Rise reset hooks around KubeKey native playbooks/delete_cluster.yaml and playbooks/delete_registry.yaml.
 - hosts:
     - rise_active
   gather_facts: true
@@ -15,38 +16,14 @@
 
 - hosts:
     - k8s_cluster
-    - etcd
-  gather_facts: true
-  roles:
-    - role: native/root
-      when: .rise.reset_phase | eq "uninstall"
-    - role: defaults
-      when: .rise.reset_phase | eq "uninstall"
-
-- hosts:
-    - k8s_cluster
-  roles:
-    - role: uninstall/kubernetes
-      when: .rise.reset_phase | eq "uninstall"
-
-- hosts:
-    - etcd
-  roles:
-    - role: etcd/scaling_down
-      when:
-        - .rise.reset_phase | eq "uninstall"
-        - .etcd.deployment_type | eq "external"
-
-- hosts:
-    - k8s_cluster
   pre_tasks:
-    - name: Rise | Select Calico cleanup during uninstall
-      when: .rise.reset_phase | eq "uninstall"
+    - name: Rise | Select Calico cleanup after native uninstall
+      when: or (.rise.reset_phase | eq "restore") (.rise.reset_phase | eq "cleanup_all")
       set_fact:
         rise_reset_net_action: cleanup
   roles:
     - role: rise/reset-network
-      when: .rise.reset_phase | eq "uninstall"
+      when: or (.rise.reset_phase | eq "restore") (.rise.reset_phase | eq "cleanup_all")
 
 - hosts:
     - rise_active
@@ -62,6 +39,17 @@
 - hosts:
     - rise_active
   pre_tasks:
+    - name: Rise | Select reset cleanup_all action
+      when: .rise.reset_phase | eq "cleanup_all"
+      set_fact:
+        rise_reset_action_effective: cleanup_all
+  roles:
+    - role: rise/reset-support
+      when: .rise.reset_phase | eq "cleanup_all"
+
+- hosts:
+    - rise_active
+  pre_tasks:
     - name: Rise | Select reset verify action
       when: .rise.reset_phase | eq "verify"
       set_fact:
@@ -71,12 +59,23 @@
       when: .rise.reset_phase | eq "verify"
 
 - hosts:
+    - rise_active
+  pre_tasks:
+    - name: Rise | Select reset verify_all action
+      when: .rise.reset_phase | eq "verify_all"
+      set_fact:
+        rise_reset_action_effective: verify_all
+  roles:
+    - role: rise/reset-support
+      when: .rise.reset_phase | eq "verify_all"
+
+- hosts:
     - k8s_cluster
   pre_tasks:
-    - name: Rise | Select Calico verify after restore
-      when: .rise.reset_phase | eq "verify"
+    - name: Rise | Select Calico verify after restore or cleanup_all
+      when: or (.rise.reset_phase | eq "verify") (.rise.reset_phase | eq "verify_all")
       set_fact:
         rise_reset_net_action: verify
   roles:
     - role: rise/reset-network
-      when: .rise.reset_phase | eq "verify"
+      when: or (.rise.reset_phase | eq "verify") (.rise.reset_phase | eq "verify_all")
