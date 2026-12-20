@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Parameters: mode path device confirmation harbor_source roles [min_free_gib]
+# Parameters: mode path device confirmation harbor_source roles [min_free_gib] [managed_spec] [dropin_name]
 # Read-only probe: filesystem-check path (does not require root).
 set -euo pipefail
 die() { echo "[ERROR] $*" >&2; exit 1; }
+DEFAULT_MANAGED_SPEC='containerd|/var/lib/containerd|containerd|registry,control_plane,worker;docker|/var/lib/docker|docker|registry;harbor|__HARBOR_SOURCE__|harbor|registry;kubelet|/var/lib/kubelet|kubelet|control_plane,worker'
 check_runtime_filesystem() {
     local path="$1" probe="$1" fs options mount_root details
     [[ "$path" = /* ]] || die '文件系统检查需要绝对路径'
@@ -30,9 +31,35 @@ if [ "${1:-}" = filesystem-check ]; then
     exit 0
 fi
 mode="$1"; target="${2%/}"; device="$3"; confirmation="$4"; harbor_source="$5"; roles=",$6,"; minimum="${7:-20}"
+managed_spec="${8:-$DEFAULT_MANAGED_SPEC}"; [ -n "$managed_spec" ] || managed_spec="$DEFAULT_MANAGED_SPEC"
+dropin_name="${9:-rise-data.conf}"; [ -n "$dropin_name" ] || dropin_name='rise-data.conf'
 [ -n "$target" ] || target=/data
 [[ "$minimum" =~ ^[1-9][0-9]{0,4}$ ]] || die '可用空间阈值无效'
 test "$(uname -s)" = Linux && test "$(id -u)" -eq 0 || die '需要 Linux root'
+
+resource_matches_roles() {
+    local req_roles="$1" r
+    local -a rlist=()
+    IFS=, read -r -a rlist <<< "$req_roles"
+    for r in "${rlist[@]}"; do
+        [ -n "$r" ] || continue
+        if [[ "$roles" = *",$r,"* ]]; then return 0; fi
+    done
+    return 1
+}
+
+for_each_managed_resource() {
+    local cb="$1" entry unit src subdir rroles
+    local -a entries=()
+    IFS=';' read -r -a entries <<< "$managed_spec"
+    for entry in "${entries[@]}"; do
+        [ -n "$entry" ] || continue
+        IFS='|' read -r unit src subdir rroles <<< "$entry"
+        if [ "$src" = '__HARBOR_SOURCE__' ]; then src="$harbor_source"; fi
+        resource_matches_roles "$rroles" || continue
+        "$cb" "$unit" "$src" "$subdir"
+    done
+}
 
 check_min_free_space() {
     local check_path="$1" label="$2" available
@@ -48,18 +75,16 @@ native_check() {
     [[ "$minimum" =~ ^[1-9][0-9]{0,4}$ ]] || die '根分区空间阈值无效'
     available="$(check_min_free_space / '根分区')"
     check_native_dir() {
-        local path="$1" unit="$2"
+        local unit="$1" path="$2"
         [ ! -L "$path" ] || die "$path 已有软链接，请人工处理"
         if [ -e "$path" ]; then
             test -d "$path" && test -z "$(ls -A "$path")" || die "$path 已有数据，请人工处理"
         fi
-        [ ! -e "/etc/systemd/system/$unit.service.d/rise-data.conf" ] || die "$unit 已有数据盘挂载依赖，请人工处理"
+        [ ! -e "/etc/systemd/system/$unit.service.d/$dropin_name" ] || die "$unit 已有数据盘挂载依赖，请人工处理"
         systemctl is-active --quiet "$unit" && die "$unit 正在运行，请人工处理"
         return 0
     }
-    if [[ "$roles" = *,registry,* ]]; then check_native_dir /var/lib/docker docker; check_native_dir "$harbor_source" harbor; fi
-    if [[ "$roles" = *,registry,* || "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then check_native_dir /var/lib/containerd containerd; fi
-    if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then check_native_dir /var/lib/kubelet kubelet; fi
+    for_each_managed_resource check_native_dir
     printf '[OK] native 模式：跳过软链接，保留原生数据目录；根分区可用 %s GiB（最低 %s GiB）\n' "$(awk -v kib="$available" 'BEGIN{printf "%.1f",kib/1024/1024}')" "$minimum"
 }
 if [ "$mode" = native-check ]; then native_check "$@"; exit 0; fi
@@ -93,7 +118,7 @@ mkdir -p "$target"
 
 # Refuse existing component data before any partition or mount mutation.
 precheck_link() {
-    local src="$1" dst="$2" unit="$3"
+    local unit="$1" src="$2" subdir="$3" dst="$target/$3"
     if [ -L "$src" ]; then
         test "$(readlink -m "$src")" = "$(readlink -m "$dst")" || die "$src 指向其他位置，请人工处理"
     elif [ -e "$src" ] && [ "$src" != "$dst" ]; then
@@ -107,16 +132,7 @@ precheck_link() {
     systemctl is-active --quiet "$unit" && die "$unit 正在运行，请人工处理"
     return 0
 }
-if [[ "$roles" = *,registry,* || "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then
-    precheck_link /var/lib/containerd "$target/containerd" containerd
-fi
-if [[ "$roles" = *,registry,* ]]; then
-    precheck_link /var/lib/docker "$target/docker" docker
-    precheck_link "$harbor_source" "$target/harbor" harbor
-fi
-if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then
-    precheck_link /var/lib/kubelet "$target/kubelet" kubelet
-fi
+for_each_managed_resource precheck_link
 
 empty_disk() {
     test -b "$device" || die '所选设备不是块设备'
@@ -243,7 +259,7 @@ findmnt --fstab --target "$mount_root" >/dev/null || die '现有数据盘未配�
 check_min_free_space "$target" '独立数据盘' >/dev/null
 
 link_dir() {
-    local src="$1" dst="$2" unit="$3"
+    local unit="$1" src="$2" subdir="$3" dst="$target/$3"
     mkdir -p "$dst"
     if [ "$src" != "$dst" ]; then
         if [ -L "$src" ]; then
@@ -259,19 +275,10 @@ link_dir() {
         fi
     fi
     mkdir -p "/etc/systemd/system/$unit.service.d"
-    printf '[Unit]\nRequiresMountsFor=%s\n' "$dst" > "/etc/systemd/system/$unit.service.d/rise-data.conf"
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$dst" > "/etc/systemd/system/$unit.service.d/$dropin_name"
     echo "[OK] $src -> $dst"
 }
-if [[ "$roles" = *,registry,* || "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then
-    link_dir /var/lib/containerd "$target/containerd" containerd
-fi
-if [[ "$roles" = *,registry,* ]]; then
-    link_dir /var/lib/docker "$target/docker" docker
-    link_dir "$harbor_source" "$target/harbor" harbor
-fi
-if [[ "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]; then
-    link_dir /var/lib/kubelet "$target/kubelet" kubelet
-fi
+for_each_managed_resource link_dir
 systemctl daemon-reload
 mkdir -p /etc/kubekey/rise
 printf 'existing\n' > /etc/kubekey/rise/storage-mode

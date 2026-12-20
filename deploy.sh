@@ -351,7 +351,8 @@ _pre_install_node_verify_one() {
         node_run "$ROOT/kk-project/roles/rise/deps/files/deps.sh" preinstalled - "$need_nfs" || { printf '%s 依赖状态变化，请核对 deps 阶段\n' "$NODE_NAME" >&2; return 1; }
     fi
     effective_roles=$(component_effective_roles "$NODE_ROLES")
-    node_run "$ROOT/node_scripts/verify-init.sh" "$NODE_DATA" "$HARBOR_SOURCE_DIR" "$effective_roles" "$local_path" "$nfs_path" "$NODE_DATA_MODE" || { printf '%s 初始化验收失败，请核对数据策略 %s、挂载 %s 和组件目录链接\n' "$NODE_NAME" "$NODE_DATA_MODE" "$NODE_DATA" >&2; return 1; }
+    managed_spec="$(python3 "$ROOT/lib/managed_resources.py" --shell-spec)"
+    node_run "$ROOT/node_scripts/verify-init.sh" "$NODE_DATA" "$HARBOR_SOURCE_DIR" "$effective_roles" "$local_path" "$nfs_path" "$NODE_DATA_MODE" "$managed_spec" || { printf '%s 初始化验收失败，请核对数据策略 %s、挂载 %s 和组件目录链接\n' "$NODE_NAME" "$NODE_DATA_MODE" "$NODE_DATA" >&2; return 1; }
 }
 node_run_parallel _pre_install_node_verify_one "$(active_node_lines)" || die '节点初始化/依赖核验失败'
 stage_tools

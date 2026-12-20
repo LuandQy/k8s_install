@@ -446,11 +446,14 @@ print_delivery_summary
         self.assertFalse(norm_harbor['settings']['NFS_CSI_ENABLED'])
         self.assertFalse(norm_harbor['settings']['LOCAL_STORAGE'])
 
-        # P1-1: registry role links/verifies /var/lib/containerd
+        # P1-1: registry role links/verifies /var/lib/containerd via declarative manifest
         storage_sh = (ROOT / 'kk-project' / 'roles' / 'rise' / 'storage' / 'files' / 'storage.sh').read_text(encoding='utf-8')
         verify_init = (ROOT / 'node_scripts' / 'verify-init.sh').read_text(encoding='utf-8')
-        self.assertIn('[[ "$roles" = *,registry,* || "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]', storage_sh)
-        self.assertIn('[[ "$roles" = *,registry,* || "$roles" = *,control_plane,* || "$roles" = *,worker,* ]]', verify_init)
+        manifest = json.loads((ROOT / 'configs' / 'managed-resources.json').read_text(encoding='utf-8'))
+        containerd_item = next(r for r in manifest['runtime_resources'] if r['id'] == 'containerd')
+        self.assertEqual(set(containerd_item['roles']), {'registry', 'control_plane', 'worker'})
+        self.assertIn('for_each_managed_resource', storage_sh)
+        self.assertIn('for_each_managed_resource', verify_init)
 
         # P1-2: HA replication extracted outside install.yaml into main.yaml and idempotent on 409
         harbor_main = (ROOT / 'kk-project' / 'roles' / 'image-registry' / 'harbor' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
@@ -768,17 +771,16 @@ print_delivery_summary
             svc.close()
 
     def test_20261220_qa_closure_regressions(self):
-        # F1 + F7 + F10: reset --all symmetrically cleans runtime subdirs, symlinks, drop-ins, and registry hosts
+        # F1 + F7 + F10: reset --all symmetrically cleans runtime subdirs, symlinks, drop-ins, and registry hosts via manifest
         reset_support = (ROOT / 'kk-project' / 'roles' / 'rise' / 'reset-support' / 'files' / 'reset-support.sh').read_text(encoding='utf-8')
         self.assertIn('rise-deploy (cluster|registry)', reset_support)
-        self.assertIn('for unit in kubelet containerd docker harbor', reset_support)
-        self.assertIn('for sub in containerd docker kubelet harbor', reset_support)
+        self.assertIn('for_each_managed_resource _cleanup_resource', reset_support)
         self.assertIn('/usr/local/bin/docker-compose', reset_support)
 
         reset_sh = (ROOT / 'reset.sh').read_text(encoding='utf-8')
         self.assertIn('rise_data_path:', reset_sh)
         self.assertIn('rise_harbor_source:', reset_sh)
-        self.assertIn('# rise-deploy registry', reset_sh)
+        self.assertIn('MANAGED_REGISTRY_HOSTS_REGEX', reset_sh)
 
         # F5: pack-release.sh auto-updates SHA256SUMS in output dir
         pack_sh = (ROOT / 'tools' / 'pack-release.sh').read_text(encoding='utf-8')
@@ -838,11 +840,53 @@ print_delivery_summary
         self.assertEqual(cfg_d['settings']['REGISTRY_MODE'], 'harbor')
         self.assertEqual(len(cfg_d['nodes']), 1)
 
-        cfg_e = config_model.normalize_config(mod.build_scenario_e_harbor_config(schema_resp, topo))
+        raw_e = mod.build_scenario_e_harbor_config(schema_resp, topo)
+        self.assertEqual(raw_e['settings']['NTP_NODE'], 'node2')
+        self.assertEqual(raw_e['settings']['NFS_MODE'], 'none')
+        self.assertEqual(raw_e['settings']['NFS_NODE'], '')
+        self.assertFalse(raw_e['settings']['LOCAL_STORAGE'])
+        cfg_e = config_model.normalize_config(raw_e)
         self.assertEqual(cfg_e['settings']['COMPONENTS'], 'harbor')
         self.assertEqual(cfg_e['settings']['REGISTRY_MODE'], 'harbor')
         self.assertEqual(cfg_e['settings']['NFS_MODE'], 'none')
         self.assertEqual(len(cfg_e['nodes']), 1)
+
+    def test_v4_0_11_managed_resources_manifest_and_race_fixes(self):
+        import importlib.util
+        import subprocess
+
+        spec_mod = importlib.util.spec_from_file_location('rise_managed_resources', str(ROOT / 'lib' / 'managed_resources.py'))
+        mr = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(mr)
+        manifest = mr.load_manifest()
+        expected_spec = mr.shell_spec(manifest)
+        self.assertEqual([r['id'] for r in manifest['runtime_resources']], ['containerd', 'docker', 'harbor', 'kubelet'])
+        self.assertEqual(manifest['dropin_name'], 'rise-data.conf')
+        res_cli = subprocess.run(
+            [sys.executable, str(ROOT / 'lib' / 'managed_resources.py'), '--shell-spec'],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(res_cli.stdout.strip(), expected_spec)
+
+        for rel in (
+            'kk-project/roles/rise/storage/files/storage.sh',
+            'node_scripts/verify-init.sh',
+            'kk-project/roles/rise/reset-support/files/reset-support.sh',
+        ):
+            body = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn(f"DEFAULT_MANAGED_SPEC='{expected_spec}'", body, msg=f'fallback spec drift in {rel}')
+
+        e2e_py = (ROOT / 'tools' / 'e2e-regression.py').read_text(encoding='utf-8')
+        self.assertIn('managed_resources.load_manifest()', e2e_py)
+        self.assertIn('幂等跳过重复扩容', e2e_py)
+
+        ntp_sh = (ROOT / 'kk-project' / 'roles' / 'rise' / 'ntp' / 'files' / 'ntp.sh').read_text(encoding='utf-8')
+        self.assertIn('source_selected()', ntp_sh)
+        self.assertIn('for ((attempt=1; attempt<=20; attempt++))', ntp_sh)
+
+        defaults_tasks = (ROOT / 'kk-project' / 'roles' / 'defaults' / 'tasks' / 'main.yaml').read_text(encoding='utf-8')
+        self.assertIn('flock -w 30 9', defaults_tasks)
+        self.assertIn('/tmp/.kubekey-tmp-dir.lock', defaults_tasks)
 
 
 if __name__ == '__main__':

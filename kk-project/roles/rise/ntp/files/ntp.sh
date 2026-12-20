@@ -113,13 +113,41 @@ else
     fi
 fi
 printf 'tracking=%s\n' "$tracking"
+source_selected() {
+    local out="$1"
+    if [ "$kind" = client ]; then
+        printf '%s\n' "$out" | awk -v expected="$sources" '$1=="^*" && $2==expected {ok=1} END {exit !ok}'
+    elif [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
+        printf '%s\n' "$out" | awk '$1=="^*" {ok=1} END {exit !ok}'
+    else
+        return 0
+    fi
+}
 selected=$(chronyc -n sources)
-printf '%s\n' "$selected"
-if [ "$kind" = client ]; then
-    printf '%s\n' "$selected" | awk -v expected="$sources" '$1=="^*" && $2==expected {ok=1} END {exit !ok}' || { echo '客户端未同步到指定 NTP 节点' >&2; exit 1; }
-fi
-if [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
-    printf '%s\n' "$selected" | awk '$1=="^*" {ok=1} END {exit !ok}' || { echo '没有选中的上游时间源' >&2; exit 1; }
+if [ "$kind" = client ] || [ "$kind" = external ] || { [ "$kind" = server ] && [ -n "$sources" ]; }; then
+    source_ready=false
+    for ((attempt=1; attempt<=20; attempt++)); do
+        if source_selected "$selected"; then
+            source_ready=true
+            break
+        fi
+        if [ "$attempt" -lt 20 ]; then
+            printf '[等待时间源选中 %s/20] 当前尚未出现 ^*，2s 后重试\n' "$attempt" >&2
+            sleep 2
+            selected=$(chronyc -n sources)
+        fi
+    done
+    printf '%s\n' "$selected"
+    if [ "$source_ready" != true ]; then
+        if [ "$kind" = client ]; then
+            echo '客户端未同步到指定 NTP 节点' >&2
+        else
+            echo '没有选中的上游时间源' >&2
+        fi
+        exit 1
+    fi
+else
+    printf '%s\n' "$selected"
 fi
 if [ "$kind" = server ] && [ -z "$sources" ]; then printf 'time_basis=local_unreferenced\n'
 elif [ "$kind" = existing ]; then printf 'time_basis=site_configuration\n'

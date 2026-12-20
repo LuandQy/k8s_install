@@ -107,13 +107,18 @@ fi
 [ "$confirm_reset" = "$confirmation" ] || die "reset 需要显式传入 --confirm-reset $confirmation，未执行卸载"
 cp -a "$RECEIPT" "$RUN_DIR/deployment-before"
 if [ -e "$STATE_DIR" ]; then cp -a "$STATE_DIR" "$RUN_DIR/cluster-state-before"; fi
+eval "$(python3 "$ROOT/lib/managed_resources.py" --shell-env)"
 reset_phase() {
     local phase="$1" log_name="$2"
     kk_ops_run "KubeKey reset ($phase)" rise_reset.yaml "$RUN_DIR/$log_name" \
         "$RUN_DIR/reset-inventory.yaml" "$RUN_DIR/reset-config.yaml" \
         --set "rise.reset_phase=$phase" \
         --set "rise.deployment_id=$DEPLOYMENT_ID" \
-        --set "rise.purge_etcd=$purge"
+        --set "rise.purge_etcd=$purge" \
+        --set "rise.managed_resources_spec=$MANAGED_RESOURCES_SPEC" \
+        --set "rise.managed_dropin_name=$MANAGED_DROPIN_NAME" \
+        --set "rise.managed_hosts_regex=$MANAGED_HOSTS_REGEX" \
+        --set "rise.managed_registry_extra_files=$MANAGED_REGISTRY_EXTRA_FILES"
 }
 
 if [ "$reset_all" = true ]; then
@@ -125,7 +130,7 @@ if [ "$reset_all" = true ]; then
     reset_phase verify_all reset-verify-all.log || die '全量清理验收失败，未归档本地状态'
     if [ -f /etc/hosts ]; then
         tmp_ctrl_hosts=$(mktemp /etc/.hosts.rise-reset.XXXXXX)
-        awk '!/# rise-deploy registry([[:space:]]|$)/' /etc/hosts > "$tmp_ctrl_hosts"
+        awk -v pat="$MANAGED_REGISTRY_HOSTS_REGEX" '$0 !~ pat' /etc/hosts > "$tmp_ctrl_hosts"
         chmod 0644 "$tmp_ctrl_hosts"
         mv -f "$tmp_ctrl_hosts" /etc/hosts
     fi

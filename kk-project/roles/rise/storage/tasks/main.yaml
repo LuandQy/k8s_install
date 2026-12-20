@@ -19,3 +19,5 @@
     {{ .image_registry.harbor.data_dir | quote }}
     {{ .rise_effective_roles | quote }}
     {{ .rise.min_root_free_gib | default 20 }}
+    {{ .rise.managed_resources_spec | default "" | quote }}
+    {{ .rise.managed_dropin_name | default "rise-data.conf" | quote }}

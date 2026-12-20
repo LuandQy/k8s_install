@@ -1,11 +1,14 @@
 - name: Defaults | Reset temporary directory
   tags: ["always"]
   command: |
-    if [ -d {{ .tmp_dir }} ]; then
-      rm -rf {{ .tmp_dir }}
-    fi
-    mkdir -m 1777 -p {{ .tmp_dir }}
-    chmod 1777 {{ .tmp_dir }}
+    (
+      flock -w 30 9 || true
+      if [ -d {{ .tmp_dir }} ]; then
+        rm -rf {{ .tmp_dir }}
+      fi
+      mkdir -m 1777 -p {{ .tmp_dir }}
+      chmod 1777 {{ .tmp_dir }}
+    ) 9>/tmp/.kubekey-tmp-dir.lock
 
 - name: Defaults | Load defaults based on Kubernetes version
   block:

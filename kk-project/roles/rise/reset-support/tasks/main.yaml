@@ -19,3 +19,7 @@
     {{ .rise.purge_etcd | default true }}
     {{ .rise_data_path | default "/data" | quote }}
     {{ .rise_harbor_source | default "/var/lib/harbor/data" | quote }}
+    {{ .rise.managed_resources_spec | default "" | quote }}
+    {{ .rise.managed_dropin_name | default "rise-data.conf" | quote }}
+    {{ .rise.managed_hosts_regex | default "" | quote }}
+    {{ .rise.managed_registry_extra_files | default "" | quote }}

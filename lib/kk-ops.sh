@@ -73,6 +73,8 @@ EOF
 
 kk_ops_write_config() {
     local out_yaml="$1"
+    local MANAGED_RESOURCES_SPEC='' MANAGED_DROPIN_NAME='' MANAGED_HOSTS_REGEX='' MANAGED_REGISTRY_HOSTS_REGEX='' MANAGED_NODE_MARKER_DIR='' MANAGED_REGISTRY_EXTRA_FILES=''
+    eval "$(python3 "$ROOT/lib/managed_resources.py" --shell-env)"
     umask 077
     cat <<EOF > "$out_yaml"
 apiVersion: kubekey.kubesphere.io/v1
@@ -91,6 +93,11 @@ spec:
     install_nerdctl: ${INSTALL_NERDCTL:-true}
     deps_mode: $(json_quote "${DEPS_MODE:-bundle}")
     min_root_free_gib: ${MIN_ROOT_FREE_GIB:-20}
+    managed_resources_spec: $(json_quote "$MANAGED_RESOURCES_SPEC")
+    managed_dropin_name: $(json_quote "$MANAGED_DROPIN_NAME")
+    managed_hosts_regex: $(json_quote "$MANAGED_HOSTS_REGEX")
+    managed_node_marker_dir: $(json_quote "$MANAGED_NODE_MARKER_DIR")
+    managed_registry_extra_files: $(json_quote "$MANAGED_REGISTRY_EXTRA_FILES")
 EOF
     chmod 600 "$out_yaml"
 }

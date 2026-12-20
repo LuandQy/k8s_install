@@ -14,10 +14,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / 'lib'))
+import managed_resources  # noqa: E402
 
 DEFAULT_TOPOLOGY = {
     'cluster_name': 'rise-e2e-ha',
@@ -187,6 +192,7 @@ def build_scenario_e_harbor_config(schema_resp, topo):
     cfg = copy.deepcopy(schema_resp['default_config'])
     default_node = cfg['nodes'][0]
     artifact = (schema_resp.get('suggestions') or {}).get('artifact_file', {}).get('value') or cfg['settings'].get('ARTIFACT_FILE', '')
+    node2_name = topo['nodes']['node2']['name']
     cfg['settings'].update({
         'CLUSTER_NAME': topo['cluster_name'] + '-harbor',
         'COMPONENTS': 'harbor',
@@ -196,6 +202,10 @@ def build_scenario_e_harbor_config(schema_resp, topo):
         'HARBOR_DOMAIN': 'harbor-standalone.qa.local',
         'HARBOR_VIP': '',
         'HARBOR_HTTP': False,
+        'NTP_NODE': node2_name,
+        'NFS_MODE': 'none',
+        'NFS_NODE': '',
+        'LOCAL_STORAGE': False,
         'SSH_AUTH_MODE': topo['ssh_auth_mode'],
         'SSH_KEY': topo['ssh_key'],
         'MIN_ROOT_FREE_GIB': int(topo['min_root_free_gib']),
@@ -324,26 +334,29 @@ class E2ERunner:
     def assert_host_reset_all_clean(self, scenario):
         if self.args.skip_host_checks:
             return
+        manifest = managed_resources.load_manifest()
+        hosts_prefix = manifest['hosts_marker_prefix']
+        dropin_name = manifest['dropin_name']
+        harbor_source = self.topo.get('harbor_source', '/var/lib/harbor/data')
         hosts_text = Path('/etc/hosts').read_text(encoding='utf-8', errors='replace')
-        if '# rise-deploy' in hosts_text:
-            raise RegressionError('/etc/hosts 仍残留 # rise-deploy 条目')
+        if hosts_prefix in hosts_text:
+            raise RegressionError(f'/etc/hosts 仍残留 {hosts_prefix} 条目')
         data_root = Path(self.topo['data_path'])
-        for sub in ('containerd', 'docker', 'kubelet', 'harbor'):
-            p = data_root / sub
+        for item in manifest['runtime_resources']:
+            p = data_root / item['data_subdir']
             if p.exists() or p.is_symlink():
                 raise RegressionError(f'reset --all 后仍残留运行时目录: {p}')
-        for link in ('/var/lib/containerd', '/var/lib/docker', '/var/lib/kubelet', '/var/lib/harbor/data'):
-            lp = Path(link)
+            src = harbor_source if item['source'] == '__HARBOR_SOURCE__' else item['source']
+            lp = Path(src)
             if lp.is_symlink():
                 raise RegressionError(f'reset --all 后仍残留软链: {lp}')
-        for unit in ('kubelet', 'containerd', 'docker', 'harbor'):
-            dropin = Path(f'/etc/systemd/system/{unit}.service.d/rise-data.conf')
+            dropin = Path(f'/etc/systemd/system/{item["unit"]}.service.d/{dropin_name}')
             if dropin.exists():
                 raise RegressionError(f'reset --all 后仍残留 drop-in: {dropin}')
         rc_m, _, _ = run_host_cmd(['mountpoint', '-q', str(data_root)])
         if rc_m != 0:
             raise RegressionError(f'{data_root} 挂载丢失')
-        self.record_event(scenario, 'host_clean_ok', f'hosts/data/symlinks/dropins clean, {data_root} mounted')
+        self.record_event(scenario, 'host_clean_ok', f'hosts/data/symlinks/dropins clean (manifest-driven), {data_root} mounted')
 
     def submit_deploy_flow(self, scenario_dir, scenario, cfg, stage='all'):
         include_harbor = cfg['settings'].get('COMPONENTS') != 'k8s'
@@ -391,7 +404,20 @@ class E2ERunner:
     def run_scenario_b(self, sdir):
         cname = self.topo['cluster_name']
         rec = self.find_cluster(cname)
-        if not rec or not rec.get('expandable'):
+        if not rec:
+            raise RegressionError(f'未找到集群 {cname}，无法执行场景 B')
+        if rec.get('pending_expansion'):
+            raise RegressionError(
+                f'集群 {cname} 存在未清理的扩容占位 (pending_expansion=true)；'
+                f'请先在 Web 点击「清理扩容占位」或调用 POST /api/execution/clear-expansion '
+                f'{{"cluster_name":"{cname}","confirm_cluster":"{cname}"}} 后再续跑'
+            )
+        existing_names = [n['name'] for n in rec.get('nodes', [])]
+        w4_name = self.topo['nodes']['node4']['name']
+        if w4_name in existing_names:
+            self.assert_host_k8s_ready('B', [self.topo['nodes'][k]['name'] for k in ('node1', 'node2', 'node3', 'node4')])
+            return f'{w4_name} 已在受管集群中且 4 节点 Ready（幂等跳过重复扩容，受管节点={len(existing_names)}）'
+        if not rec.get('expandable'):
             raise RegressionError(f'集群 {cname} 当前不可扩容: {rec}')
         default_node = self.schema_resp['default_config']['nodes'][0]
         w4 = build_node_entry(self.topo, 'node4', ['worker'], default_node)
@@ -405,7 +431,7 @@ class E2ERunner:
         creds = build_credentials([w4], self.harbor_pw, self.ssh_pw, include_harbor=True)
         probe = self.client.post_json('/api/execution/probe-nodes', {'config': probe_cfg, 'credentials': creds})
         if not probe.get('ok'):
-            raise RegressionError(f'node4 探测失败: {json.dumps(probe, ensure_ascii=False)[:500]}')
+            raise RegressionError(f'{w4_name} 探测失败: {json.dumps(probe, ensure_ascii=False)[:500]}')
         apply_probe_calibration(probe_cfg, probe)
         body = {
             'request_id': str(uuid.uuid4()),
@@ -418,13 +444,16 @@ class E2ERunner:
         job = self.client.post_json('/api/execution/expand-workers', body)
         final_job = self.poll_job(sdir, 'B', job['id'])
         if final_job.get('state') != 'succeeded':
-            raise RegressionError(f'扩容任务失败: {final_job.get("message")}')
+            raise RegressionError(
+                f'扩容任务失败: {final_job.get("message")}（如需清理扩容占位后继续，请调用 '
+                f'POST /api/execution/clear-expansion {{"cluster_name":"{cname}","confirm_cluster":"{cname}"}}）'
+            )
         updated = self.find_cluster(cname)
         node_names = [n['name'] for n in (updated or {}).get('nodes', [])]
-        if 'node4' not in node_names:
-            raise RegressionError(f'受管集群节点列表未同步 node4: {node_names}')
-        self.assert_host_k8s_ready('B', ['node1', 'node2', 'node3', 'node4'])
-        return f'job={job["id"][:8]}, node4 扩容 Ready, 受管节点={len(node_names)}'
+        if w4_name not in node_names:
+            raise RegressionError(f'受管集群节点列表未同步 {w4_name}: {node_names}')
+        self.assert_host_k8s_ready('B', [self.topo['nodes'][k]['name'] for k in ('node1', 'node2', 'node3', 'node4')])
+        return f'job={job["id"][:8]}, {w4_name} 扩容 Ready, 受管节点={len(node_names)}'
 
     def run_scenario_c(self, sdir):
         cname = self.topo['cluster_name']

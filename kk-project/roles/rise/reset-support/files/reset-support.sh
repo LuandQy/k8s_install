@@ -1,11 +1,31 @@
 #!/usr/bin/env bash
 # Back up / restore preparation metadata around the KubeKey uninstall role.
 set -euo pipefail
+DEFAULT_MANAGED_SPEC='containerd|/var/lib/containerd|containerd|registry,control_plane,worker;docker|/var/lib/docker|docker|registry;harbor|__HARBOR_SOURCE__|harbor|registry;kubelet|/var/lib/kubelet|kubelet|control_plane,worker'
+DEFAULT_HOSTS_REGEX='# rise-deploy (cluster|registry)([[:space:]]|$)'
+DEFAULT_REGISTRY_EXTRA_FILES='/usr/local/bin/docker-compose'
 action="$1"; backup="$2"; token="$3"; roles=",$4,"; purge="$5"
 data_path="${6:-/data}"; data_path="${data_path%/}"; [ -n "$data_path" ] || data_path=/data
 harbor_source="${7:-/var/lib/harbor/data}"; harbor_source="${harbor_source%/}"
+managed_spec="${8:-$DEFAULT_MANAGED_SPEC}"; [ -n "$managed_spec" ] || managed_spec="$DEFAULT_MANAGED_SPEC"
+dropin_name="${9:-rise-data.conf}"; [ -n "$dropin_name" ] || dropin_name='rise-data.conf'
+hosts_regex="${10:-$DEFAULT_HOSTS_REGEX}"; [ -n "$hosts_regex" ] || hosts_regex="$DEFAULT_HOSTS_REGEX"
+registry_extra_files="${11:-$DEFAULT_REGISTRY_EXTRA_FILES}"; [ -n "$registry_extra_files" ] || registry_extra_files="$DEFAULT_REGISTRY_EXTRA_FILES"
 [[ "$backup" =~ ^/[a-zA-Z0-9_./-]+$ && "$backup" != *..* && "$backup" = */rise-reset-backups/reset-* ]] || exit 1
 [[ "$token" =~ ^[a-zA-Z0-9-]+$ ]] || exit 1
+
+for_each_managed_resource() {
+    local cb="$1" entry unit src subdir rroles
+    local -a entries=()
+    IFS=';' read -r -a entries <<< "$managed_spec"
+    for entry in "${entries[@]}"; do
+        [ -n "$entry" ] || continue
+        IFS='|' read -r unit src subdir rroles <<< "$entry"
+        if [ "$src" = '__HARBOR_SOURCE__' ]; then src="$harbor_source"; fi
+        "$cb" "$unit" "$src" "$subdir" "$rroles"
+    done
+}
+
 case "$action" in
  backup)
     [ "$(cat /etc/kubekey/rise/deployment-id)" = "$token" ]
@@ -16,8 +36,8 @@ case "$action" in
     cp -a /etc/kubekey/rise "$backup/node-markers"
     cp -a /etc/fstab "$backup/fstab"
     for f in /etc/etcd.env /etc/systemd/system/etcd.service; do [ ! -f "$f" ] || cp -a "$f" "$backup/"; done
-    if [ -f /etc/systemd/system/kubelet.service.d/rise-data.conf ]; then
-        cp -a /etc/systemd/system/kubelet.service.d/rise-data.conf "$backup/kubelet-rise-data.conf"
+    if [ -f "/etc/systemd/system/kubelet.service.d/$dropin_name" ]; then
+        cp -a "/etc/systemd/system/kubelet.service.d/$dropin_name" "$backup/kubelet-rise-data.conf"
     fi
     if [[ "$roles" = *,etcd,* ]]; then
         [ ! -L /var/lib/etcd ] || { echo 'etcd 数据目录是软链接，需人工核对'; exit 1; }
@@ -43,7 +63,7 @@ case "$action" in
     if [ -f "$backup/kubelet-rise-data.conf" ]; then
         mkdir -p /etc/systemd/system/kubelet.service.d
         chmod 755 /etc/systemd/system/kubelet.service.d
-        cp -a "$backup/kubelet-rise-data.conf" /etc/systemd/system/kubelet.service.d/rise-data.conf
+        cp -a "$backup/kubelet-rise-data.conf" "/etc/systemd/system/kubelet.service.d/$dropin_name"
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload 2>/dev/null || true
         fi
@@ -69,36 +89,39 @@ case "$action" in
     fi
     cmp /etc/fstab "$backup/fstab"
     if [ -f "$backup/kubelet-rise-data.conf" ]; then
-        cmp -s /etc/systemd/system/kubelet.service.d/rise-data.conf "$backup/kubelet-rise-data.conf"
+        cmp -s "/etc/systemd/system/kubelet.service.d/$dropin_name" "$backup/kubelet-rise-data.conf"
     fi
     printf '[OK] K8s/etcd 已卸载，Harbor 与挂载保留\n'
     ;;
  cleanup_all)
     if [ -f /etc/hosts ]; then
         tmp_hosts=$(mktemp /etc/.hosts.rise-reset.XXXXXX)
-        awk '!/# rise-deploy (cluster|registry)([[:space:]]|$)/' /etc/hosts > "$tmp_hosts"
+        awk -v pat="$hosts_regex" '$0 !~ pat' /etc/hosts > "$tmp_hosts"
         chmod 0644 "$tmp_hosts"
         mv -f "$tmp_hosts" /etc/hosts
     fi
-    for unit in kubelet containerd docker harbor; do
-        rm -f "/etc/systemd/system/${unit}.service.d/rise-data.conf"
+    _cleanup_resource() {
+        local unit="$1" link_path="$2" subdir="$3"
+        rm -f "/etc/systemd/system/${unit}.service.d/${dropin_name}"
         rmdir "/etc/systemd/system/${unit}.service.d" 2>/dev/null || true
-    done
-    for link_path in /var/lib/containerd /var/lib/docker /var/lib/kubelet "$harbor_source"; do
-        [ -n "$link_path" ] && [ "$link_path" != / ] || continue
-        if [ -L "$link_path" ]; then
-            rm -f "$link_path"
-        elif [ -d "$link_path" ]; then
-            rmdir "$link_path" 2>/dev/null || true
+        if [ -n "$link_path" ] && [ "$link_path" != / ]; then
+            if [ -L "$link_path" ]; then
+                rm -f "$link_path"
+            elif [ -d "$link_path" ]; then
+                rmdir "$link_path" 2>/dev/null || true
+            fi
         fi
-    done
-    if [[ "$data_path" =~ ^/[a-zA-Z0-9_./-]+$ && "$data_path" != / && "$data_path" != *..* ]]; then
-        for sub in containerd docker kubelet harbor; do
-            rm -rf "${data_path}/${sub}"
-        done
-    fi
+        if [[ "$data_path" =~ ^/[a-zA-Z0-9_./-]+$ && "$data_path" != / && "$data_path" != *..* ]] && [ -n "$subdir" ]; then
+            rm -rf "${data_path}/${subdir}"
+        fi
+    }
+    for_each_managed_resource _cleanup_resource
     if [[ "$roles" = *,registry,* ]]; then
-        rm -f /usr/local/bin/docker-compose
+        IFS=';' read -r -a _extra_files <<< "$registry_extra_files"
+        for ef in "${_extra_files[@]}"; do
+            [ -n "$ef" ] && [ "$ef" != / ] || continue
+            rm -f "$ef"
+        done
     fi
     rm -rf /etc/kubekey/rise
     if command -v systemctl >/dev/null 2>&1; then

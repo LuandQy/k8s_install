@@ -114,10 +114,11 @@ NODES="$new_nodes"; ARCHES=("${new_arches[@]}")
 verify_artifact
 prepare_dependencies
 stage_tools
+managed_spec="$(python3 "$ROOT/lib/managed_resources.py" --shell-spec)"
 while IFS= read -r line; do
     [ -n "$line" ] || continue; parse_node "$line"
     local_path='-'; [ "$LOCAL_STORAGE" != true ] || local_path="$LOCAL_PATH"
-    node_run "$ROOT/node_scripts/verify-init.sh" "$NODE_DATA" "$HARBOR_SOURCE_DIR" worker "$local_path" '-' "$NODE_DATA_MODE"
+    node_run "$ROOT/node_scripts/verify-init.sh" "$NODE_DATA" "$HARBOR_SOURCE_DIR" worker "$local_path" '-' "$NODE_DATA_MODE" "$managed_spec"
 done <<< "$new_nodes"
 NODES="$old_nodes
 $new_nodes"; validate_env

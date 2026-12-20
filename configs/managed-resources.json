@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "dropin_name": "rise-data.conf",
+  "hosts_marker_prefix": "# rise-deploy",
+  "hosts_marker_regex": "# rise-deploy (cluster|registry)([[:space:]]|$)",
+  "registry_hosts_marker_regex": "# rise-deploy registry([[:space:]]|$)",
+  "node_marker_dir": "/etc/kubekey/rise",
+  "registry_extra_files": [
+    "/usr/local/bin/docker-compose"
+  ],
+  "runtime_resources": [
+    {
+      "id": "containerd",
+      "unit": "containerd",
+      "source": "/var/lib/containerd",
+      "data_subdir": "containerd",
+      "roles": [
+        "registry",
+        "control_plane",
+        "worker"
+      ]
+    },
+    {
+      "id": "docker",
+      "unit": "docker",
+      "source": "/var/lib/docker",
+      "data_subdir": "docker",
+      "roles": [
+        "registry"
+      ]
+    },
+    {
+      "id": "harbor",
+      "unit": "harbor",
+      "source": "__HARBOR_SOURCE__",
+      "data_subdir": "harbor",
+      "roles": [
+        "registry"
+      ]
+    },
+    {
+      "id": "kubelet",
+      "unit": "kubelet",
+      "source": "/var/lib/kubelet",
+      "data_subdir": "kubelet",
+      "roles": [
+        "control_plane",
+        "worker"
+      ]
+    }
+  ]
+}
