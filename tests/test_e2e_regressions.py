@@ -489,6 +489,8 @@ print_delivery_summary
         class StubVerifier(cv.Acceptance):
             def __init__(self):
                 self.calls = 0
+                self.argvs = []
+                self.loader = 'ld-linux-x86-64.so.2'
 
             def owned(self, kind, name):
                 if kind == 'Pod':
@@ -497,9 +499,10 @@ print_delivery_summary
 
             def execute(self, pod_key, argv, input=None, check=True, timeout=35):
                 self.calls += 1
+                self.argvs.append(list(argv))
                 if self.calls == 1:
                     raise RuntimeError('Command timed out in phase pod-service-pvc')
-                return {'returncode': 0, 'stdout': 'ok-payload'}
+                return {'returncode': 0, 'stdout': 'ok-payload', 'stderr': ''}
 
         sv = StubVerifier()
         sv.namespace = 'rise-verify-test'
@@ -507,6 +510,8 @@ print_delivery_summary
         out_http = sv.http('server-a', 'ok-payload')
         self.assertEqual(len(out_http), 3)
         self.assertGreaterEqual(sv.calls, 4)
+        self.assertTrue(all('/tmp/rise-tools/curl' in a for a in sv.argvs))
+        self.assertTrue(all('wget' not in a for a in sv.argvs))
 
         # P1-6 & P2-3: component_choose_playbook on redeploy-run, DECLARED_COMPONENTS preservation, post-verify refresh
         comp_sh = (ROOT / 'lib' / 'components.sh').read_text(encoding='utf-8')

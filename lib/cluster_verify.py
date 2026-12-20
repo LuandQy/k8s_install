@@ -664,21 +664,22 @@ class Acceptance:
         results = []
         for address in addresses:
             deadline = time.monotonic() + 40
+            url = 'http://' + address + ':8080/proof.txt'
             while True:
                 try:
-                    answer = self.execute(
-                        client,
-                        ['/tmp/rise-tools/busybox', 'wget', '-T', '5', '-q', '-O', '-', 'http://' + address + ':8080/proof.txt'],
-                        check=False,
-                        timeout=15,
-                    )
+                    # Use the bundled curl+loader rather than static busybox wget:
+                    # Debian static glibc busybox wget triggers NSS dlopen SIGSEGV (139)
+                    # inside containers with a different glibc/rootfs.
+                    answer = self.curl(client, url, check=False)
                 except RuntimeError as exc:
                     if 'Command timed out' not in str(exc) or time.monotonic() >= deadline:
                         raise
-                    answer = {'returncode': 124, 'stdout': ''}
+                    answer = {'returncode': 124, 'stdout': '', 'stderr': str(exc)}
                 if answer['returncode'] == 0 and answer['stdout'] == payload:
                     break
-                require(time.monotonic() < deadline, 'HTTP payload mismatch/unreachable: ' + address)
+                detail = (answer.get('stderr') or '').strip().splitlines()
+                suffix = f" (rc={answer.get('returncode')}{': ' + detail[-1] if detail else ''})"
+                require(time.monotonic() < deadline, 'HTTP payload mismatch/unreachable: ' + address + suffix)
                 time.sleep(1)
             results.append({'address': address, 'matched': True, 'sha256': hashlib.sha256(payload.encode()).hexdigest()})
         return results
