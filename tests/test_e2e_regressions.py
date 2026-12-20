@@ -891,6 +891,20 @@ print_delivery_summary
         self.assertIn('flock -w 30 9', defaults_tasks)
         self.assertIn('/tmp/.kubekey-tmp-dir.lock', defaults_tasks)
 
+        # 4) Never pass comma-containing managed_* specs through KubeKey --set; inject via YAML instead
+        reset_sh = (ROOT / 'reset.sh').read_text(encoding='utf-8')
+        self.assertIn('--inject-yaml "$RUN_DIR/reset-config.yaml"', reset_sh)
+        self.assertNotIn('--set "rise.managed_', reset_sh)
+        cfg_plain = Path(self.tmp) / 'reset-plain.yaml'
+        cfg_plain.write_text('apiVersion: kubekey.kubesphere.io/v1\nkind: Config\nspec:\n  zone: "cn"\n', encoding='utf-8')
+        mr.inject_yaml(cfg_plain, manifest)
+        txt_plain = cfg_plain.read_text(encoding='utf-8')
+        self.assertIn('  rise:\n', txt_plain)
+        self.assertIn(f'    managed_resources_spec: {json.dumps(expected_spec)}', txt_plain)
+        # Re-injecting is idempotent (no duplicate keys)
+        mr.inject_yaml(cfg_plain, manifest)
+        self.assertEqual(txt_plain, cfg_plain.read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

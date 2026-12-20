@@ -57,6 +57,7 @@ new_run
 OPS_LIVE_SSH=true render_configs
 resume_check_cluster_and_roles
 cp "$original/config.yaml" "$RUN_DIR/reset-config.yaml"
+python3 "$ROOT/lib/managed_resources.py" --inject-yaml "$RUN_DIR/reset-config.yaml"
 chmod 600 "$RUN_DIR/reset-config.yaml"
 reset_id="reset-$(date +%Y%m%dT%H%M%S)-$$"
 _reset_hostvars() {
@@ -114,11 +115,7 @@ reset_phase() {
         "$RUN_DIR/reset-inventory.yaml" "$RUN_DIR/reset-config.yaml" \
         --set "rise.reset_phase=$phase" \
         --set "rise.deployment_id=$DEPLOYMENT_ID" \
-        --set "rise.purge_etcd=$purge" \
-        --set "rise.managed_resources_spec=$MANAGED_RESOURCES_SPEC" \
-        --set "rise.managed_dropin_name=$MANAGED_DROPIN_NAME" \
-        --set "rise.managed_hosts_regex=$MANAGED_HOSTS_REGEX" \
-        --set "rise.managed_registry_extra_files=$MANAGED_REGISTRY_EXTRA_FILES"
+        --set "rise.purge_etcd=$purge"
 }
 
 if [ "$reset_all" = true ]; then
