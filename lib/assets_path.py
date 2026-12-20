@@ -4,12 +4,35 @@ import os
 from pathlib import Path
 
 
+def _sibling_assets_dir(root_path):
+    """Return <root>/../assets when it looks like a standalone cold-assets directory."""
+    try:
+        sibling = root_path.resolve().parent / 'assets'
+    except OSError:
+        return None
+    if sibling.is_dir() and any((sibling / sub).exists() for sub in ('artifact', 'deps', 'tools')):
+        return sibling
+    return None
+
+
 def assets_dir(root, explicit=None):
-    """Return the configured assets root (RISE_ASSETS_DIR or <root>/assets)."""
+    """Return the configured assets root:
+    1. explicit / RISE_ASSETS_DIR
+    2. <root>/assets (if present)
+    3. <root>/../assets (sibling shared cold-assets dir, if artifact/deps/tools exists)
+    4. <root>/assets (default fallback)
+    """
     raw = explicit if explicit else os.environ.get('RISE_ASSETS_DIR')
     if raw:
         return Path(str(raw).rstrip('/') or '/')
-    return Path(root) / 'assets'
+    root_path = Path(root)
+    local = root_path / 'assets'
+    if local.is_dir():
+        return local
+    sibling = _sibling_assets_dir(root_path)
+    if sibling is not None:
+        return sibling
+    return local
 
 
 def resolve_asset(root, rel, explicit=None):

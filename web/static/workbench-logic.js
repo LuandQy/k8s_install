@@ -401,7 +401,7 @@
       {
         signal: 'OS/离线依赖包',
         re: /(实际OS与依赖包不匹配|deps|dpkg|apt-get|rpm|yum|dnf|麒麟|kylin)/i,
-        tip: '系统依赖不匹配：先在 1B 执行「探测节点连通性」自动校准节点 OS 类型与架构，再核对 assets/deps/（或 RISE_ASSETS_DIR/deps）下是否存在匹配的 .tgz 依赖包。'
+        tip: '系统依赖不匹配：先在 1B 执行「探测节点连通性」自动校准节点 OS 类型与架构，再核对 ./assets/deps/、同级 ../assets/deps/ 或 RISE_ASSETS_DIR/deps 下是否存在匹配的 .tgz 依赖包。'
       },
       {
         signal: 'NTP/NFS',
@@ -432,7 +432,7 @@
       'services-verify': '前置服务验收失败：登录目标节点核查 chronyc sources/tracking 及 NFS 读写权限后重跑当前阶段。',
       'harbor-install': 'Harbor 部署失败：检查 registry 节点 Docker/容器运行时状态、443 端口及 HARBOR_VIP（如 HA）二层可达性。',
       'harbor-projects': 'Harbor 项目初始化失败：核对 Harbor 管理员密码（默认 Harbor@123456）、域名解析与 HTTPS 证书健康状况。',
-      'images-import': '离线镜像导入失败：确认随包离线目录完整性、仓库磁盘剩余空间以及 Harbor 认证可用性。',
+      'images-import': '离线镜像导入失败：确认离线制品目录完整性、仓库磁盘剩余空间以及 Harbor 认证可用性。',
       'images-verify': 'Harbor 镜像验收失败：确认目标 K8s 版本所需全部离线镜像已推送至预期项目且摘要完整。',
       'k8s-install': 'Kubernetes 安装失败：查看 KubeKey 日志中的具体失败 Task（常见为 kubeadm init/join、VIP 抢占或 containerd 拉取问题）。',
       'node-images-verify': '节点镜像拉取校验失败：核查各节点 /etc/containerd/certs.d/ 下 Harbor CA 与 hosts.toml 配置是否已同步生效。',

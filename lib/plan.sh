@@ -15,7 +15,7 @@ deployment_plan() {
             provision|auto|format) printf '    检测并新建挂载数据盘（需集群名二次确认后格式化并写入 /etc/fstab）。\n';;
         esac
     done < <(active_node_lines)
-    printf '\n控制端依赖：随包静态工具 tools/<arch>（kk/jq/busybox/pigz）+ deps/ 离线依赖包（默认位于 %s）\n' "$(resolve_assets_dir)"
+    printf '\n控制端依赖：离线静态工具 tools/<arch>（kk/jq/busybox/pigz）+ deps/ 离线依赖包（当前资产目录：%s）\n' "$(resolve_assets_dir)"
     printf '节点依赖模式：%s\n离线制品：%s\n工作目录：%s\n' "$DEPS_MODE" "${ARTIFACT_FILE:-未配置，KubeKey 可能联网获取制品}" "$WORK_DIR"
     if [ "$DEPS_MODE" = bundle ]; then
         printf '系统依赖目录：%s（按节点 OS/arch 自动匹配 k8s-depends_<os>_<arch>.tgz）\n' "${DEPS_DIR:-$(resolve_asset_subpath deps)}"

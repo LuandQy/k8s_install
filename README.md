@@ -23,7 +23,7 @@ delivery-v4.0.10/
 │   ├── artifact-refresh.sh          # KubeKey 离线制品目录校验、增量合并（--merge）、版本裁剪 GC（--prune）与刷新脚本
 │   ├── pack-release.sh              # 分层打包脚本（--mode app|assets|full，支持 1 MB 代码热更新与 9.2 GB 资产包分离）
 │   └── cleanup-idle-runtime.sh      # 受控停止节点空闲 docker/containerd 运行时工具（拒绝触碰 K8s/etcd/Harbor）
-├── assets/                          # 冷资产目录（9.2 GB，可置于包内或通过 RISE_ASSETS_DIR / --assets-dir 外置共享）
+├── assets/                          # 冷资产目录（9.2 GB，推荐与代码目录同级放置 ../assets，也支持包内 ./assets 或 RISE_ASSETS_DIR / --assets-dir）
 │   ├── artifact/                    # KubeKey 目录化核心离线制品
 │   │   ├── kubekey/                 # 免解压直读目录（按需使用 CAS 镜像层与版本目录）
 │   │   │   ├── manifests.yaml
@@ -44,7 +44,7 @@ delivery-v4.0.10/
 ├── lib/                             # Shell/Python 核心编排、统一状态存储（state_store.py）、资产路径解析（assets_path.py）、离线目录仓库管理（artifact-store.py）、扩展加载（extensions.sh）、OCI 预加载（oci_preload.py）、OS 映射（os-deps.py）与无依赖密码 SSH（ssh-pass.py）
 ├── node_scripts/                    # 节点只读探查、密钥校验、验收与补全脚本
 ├── web/                             # 本地三步 Web 工作台（不依赖外部 npm/CDN）
-├── licenses/                        # 随包第三方开源许可文本
+├── licenses/                        # 第三方开源许可文本
 ├── tests/                           # 单元测试与契约回归套件
 └── runtime/                         # 运行态统一目录（运行期自动生成，不入发布包）
     ├── cli/                         # CLI 运行产物（支持 RISE_RUNS_DIR / STATE_DIR 覆盖，兼容历史 logs/、state/）
@@ -61,25 +61,33 @@ delivery-v4.0.10/
 ### 关键工程架构说明
 
 - **单一集群状态源与共享进程锁**：Web 与 CLI 共用 [lib/state_store.py](lib/state_store.py) 维护每个集群唯一的 `<state_dir>.state.json`（记录操作生命周期与阶段状态）和 `<state_dir>.lock`（进程级非阻塞 `flock` 互斥，父子进程通过 `RISE_CLUSTER_LOCK_HELD` 避免自锁，进程异常退出时由内核自动释放锁），彻底取消旧版 Web 静态 `claims/` 占位文件；`deploy.sh status` 与 Web 受管集群面板直接读取同一状态与锁真值。
-- **冷资产统一隔离与热代码极速迭代**：全部大体积离线制品（`assets/artifact/`）、OS 精简包（`assets/deps/`）与静态工具（`assets/tools/<arch>/`）统一归口至 `assets/`。默认直接读取当前发布包下 `./assets`，也支持通过环境变量 `RISE_ASSETS_DIR=/data/rise-assets`、入口参数 `--assets-dir` 或软链接指向外部共用资产目录，路径由 [lib/assets_path.py](lib/assets_path.py) 统一解析；迭代版本仅需通过 `tools/pack-release.sh --mode app` 打包约 1 至 2 MB 热代码。
+- **冷资产统一隔离与同级自动发现**：全部大体积离线制品（`assets/artifact/`）、OS 精简包（`assets/deps/`）与静态工具（`assets/tools/<arch>/`）统一归口至 `assets/`。推荐在父目录下平级摆放 `assets/` 与各版本代码目录（如 `/opt/rise/assets/` 与 `/opt/rise/delivery-v4.0.11/`），[lib/assets_path.py](lib/assets_path.py) 与 [lib/common.sh](lib/common.sh) 按「`--assets-dir` / `RISE_ASSETS_DIR` -> 包内 `./assets` -> 同级 `../assets`」顺序自动发现，升级代码包无需建软链或附加参数；迭代版本仅需通过 `tools/pack-release.sh --mode app` 打包约 1 至 2 MB 热代码。
 - **目录化零解压离线制品与按需校验**：`assets/artifact/kubekey/` 直接维护解压后的二进制、Chart 与 CAS OCI 镜像目录。[lib/artifact.sh](lib/artifact.sh) 与 [lib/artifact-store.py](lib/artifact-store.py) 保留 KubeKey 离线镜像制品摘要校验（「根 `SHA256SUMS` + 本次命中的二进制/Chart/OCI blobs」按需毫秒级校验，免整包哈希）并把 `WORK_DIR/kubekey` 软链接到只读制品目录；同时精简去掉代码与 OS 依赖层的冗余 SHA256 清单维护开销。
 - **Harbor 与 Kubernetes 并行编排 + 本地 OCI 预加载**：在节点、组件角色、SSH 密钥认证和基础服务满足条件时，[lib/workflow.sh](lib/workflow.sh) 通过 [rise_pki.yaml](kk-project/playbooks/rise_pki.yaml) 一次性预生成共享 Root CA/TLS 证书链，随后并行执行「Harbor 安装 + 建库 + 推包」与「基于 [lib/oci_preload.py](lib/oci_preload.py) 生成无压缩 OCI 镜像 tar 并直接在节点 `containerd`（`k8s.io` 命名空间）热导入拉起 Kubernetes」，汇合屏障后执行 Harbor CA 同步、[rise_verify.yaml](kk-project/playbooks/rise_verify.yaml) 实时拉取校验与跨节点集群功能验收。
-- **跨发行版最小化依赖 + 静态工具替代**：默认 `DEPS_MODE=bundle` 使用 [assets/deps/](assets/deps) 覆盖 42 个 OS，不依赖 `loop` 挂载 ISO；`busybox` 使用随包纯静态 `assets/tools/<arch>/busybox`（含 `httpd`/`nslookup`/`wget`）在 `deps` 阶段统一复制至目标节点 `/usr/local/bin/busybox`；密码模式 SSH 在未安装 `sshpass` 时自动回退内置 [lib/ssh-pass.py](lib/ssh-pass.py)（基于 `SSH_ASKPASS`）。
+- **跨发行版最小化依赖 + 静态工具替代**：默认 `DEPS_MODE=bundle` 使用 [assets/deps/](assets/deps) 覆盖 42 个 OS，不依赖 `loop` 挂载 ISO；`busybox` 使用离线资产内置纯静态 `assets/tools/<arch>/busybox`（含 `httpd`/`nslookup`/`wget`）在 `deps` 阶段统一复制至目标节点 `/usr/local/bin/busybox`；密码模式 SSH 在未安装 `sshpass` 时自动回退内置 [lib/ssh-pass.py](lib/ssh-pass.py)（基于 `SSH_ASKPASS`）。
 
 ---
 
-## 2. 接收、外置资产与离线镜像校验
+## 2. 接收、分离部署与离线镜像校验
 
-将交付包解压到路径仅含 ASCII 字母、数字、`/._-` 的新目录（例如 `/opt/rise/delivery-v4.0.10`），不要直接覆盖正在使用的旧目录。**重要提示**：`assets/artifact/kubekey/images/` 下的 CAS 目录与清单文件名包含冒号（如 `sha256:<digest>`），请在 Linux（ext4/xfs）或 macOS（APFS）接收端解包，不要在 Windows NTFS 文件系统直接解开 `assets/artifact/kubekey/`。
-
-如采用「冷资产底座 + 轻量代码包」分离部署方式，先将 `assets/` 解压至共享路径（例如 `/data/rise-assets`），再直接挂接任意新版代码：
+推荐采用「离线资产包（`*-assets.tar.gz`，9.2 GB，一次解压）+ 代码包（`*-app.tar.gz`，约 1 MB，按版本直接解压）」的分离交付布局：将两者解压至同一父目录（路径仅含 ASCII 字母、数字、`/._-`，例如 `/opt/rise`），程序会自动发现同级 `../assets`，无需建软链或传额外参数。**重要提示**：`assets/artifact/kubekey/images/` 下的 CAS 目录与清单文件名包含冒号（如 `sha256:<digest>`），请在 Linux（ext4/xfs）或 macOS（APFS）接收端解包，不要在 Windows NTFS 文件系统直接解开 `assets/artifact/kubekey/`。
 
 ```bash
-# 方式 1：环境变量或 --assets-dir 指定外部资产目录（支持多版本代码共存与回滚）
-RISE_ASSETS_DIR=/data/rise-assets bash deploy.sh web --port 8765
-# 或：bash deploy.sh web --assets-dir /data/rise-assets --port 8765
+mkdir -p /opt/rise && cd /opt/rise
+sha256sum -c SHA256SUMS
 
-# 方式 2：校验 KubeKey 离线镜像制品完整性
+# 1) 首次解压离线资产包（生成 /opt/rise/assets/，后续升级代码无需重复解压）
+tar -xzf delivery-v4.0.11-assets.tar.gz
+
+# 2) 解压代码包（自带版本目录名，直接启动即可自动识别同级 ../assets）
+tar -xzf delivery-v4.0.11-app.tar.gz
+cd /opt/rise/delivery-v4.0.11
+bash deploy.sh web --port 8765
+
+# 可选：若 assets/ 存放在非同级路径（如 /data/rise-assets），可通过 --assets-dir 或 RISE_ASSETS_DIR 显式指定
+RISE_ASSETS_DIR=/data/rise-assets bash deploy.sh web --port 8765
+
+# 可选：校验 KubeKey 离线镜像制品完整性
 bash tools/artifact-refresh.sh --verify-full
 ```
 
@@ -87,11 +95,11 @@ bash tools/artifact-refresh.sh --verify-full
 
 ## 3. 前置条件与环境体检
 
-| 角色 | 必备条件与随包保障 |
+| 角色 | 必备条件与离线资产保障 |
 | --- | --- |
-| **控制端** | Linux x86_64/aarch64，Bash 4.4+，Python 3.8+，OpenSSH 客户端，`flock`，`tar`，`gzip`，`curl`，`openssl`，`sha256sum`。优先将 `assets/tools/<arch>`（或 `RISE_ASSETS_DIR/tools/<arch>`）加入 `PATH`（内置静态 `kk`、`jq`、`busybox`、`pigz`）；密码登录未装 `sshpass` 时自动通过 [lib/ssh-pass.py](lib/ssh-pass.py) 处理；生成 Excel 台账需安装 `python3-openpyxl`（可选，否则产出 HTML/JSON/CSV）。 |
+| **控制端** | Linux x86_64/aarch64，Bash 4.4+，Python 3.8+，OpenSSH 客户端，`flock`，`tar`，`gzip`，`curl`，`openssl`，`sha256sum`。自动将离线资产中的 `tools/<arch>`（按 `--assets-dir`/`RISE_ASSETS_DIR` -> `./assets` -> `../assets` 发现，内置静态 `kk`、`jq`、`busybox`、`pigz`）加入 `PATH`；密码登录未装 `sshpass` 时自动通过 [lib/ssh-pass.py](lib/ssh-pass.py) 处理；生成 Excel 台账需安装 `python3-openpyxl`（可选，否则产出 HTML/JSON/CSV）。 |
 | **被管节点** | Linux（支持 42 个 OS 版本的 DEB/RPM 家族），预装 `python3`（仅验收/控制面执行节点必需）、OpenSSH 服务、`systemd`、`ip`、`lsblk`、`findmnt`、`blkid`、`wipefs`、`systemctl`。`format`/`auto` 磁盘初始化额外需要 `parted`、`partprobe`、`udevadm`、`mkfs.ext4`。普通 SSH 用户须具备免密 `sudo -n` 权限。 |
-| **离线制品** | `ARTIFACT_FILE` 推荐指向 `assets/artifact/kubekey`（或 `RISE_ASSETS_DIR/artifact/kubekey`）及任意可读只读目录（含软链接），保留同级 `artifact/tools/<arch>/nerdctl-*.tar.gz` 与 `artifact/SHA256SUMS`（向后兼容历史 `.tgz` 归档）。目录模式的 `ARTIFACT_SHA256` 为 `<目录>/SHA256SUMS` 的 64 位 SHA256；留空时 Web 与 CLI 均会自动匹配或计算。 |
+| **离线制品** | `ARTIFACT_FILE` 默认自动指向发现到的 `assets/artifact/kubekey`（支持包内 `./assets`、同级 `../assets` 或 `RISE_ASSETS_DIR/artifact/kubekey`）及任意可读只读目录（含软链接），保留同级 `artifact/tools/<arch>/nerdctl-*.tar.gz` 与 `artifact/SHA256SUMS`（向后兼容历史 `.tgz` 归档）。目录模式的 `ARTIFACT_SHA256` 为 `<目录>/SHA256SUMS` 的 64 位 SHA256；留空时 Web 与 CLI 均会自动匹配或计算。 |
 | **存储与文件系统** | `native` 使用现有目录，控制端根盘默认保留至少 `20 GiB`；`existing` 要求 `/data` 已独立挂载且写入 `/etc/fstab`；`auto`/`format` 用于空盘初始化（`ext4` 或已验证 `ftype=1` 的 XFS）。容器数据盘不可使用 exFAT/NTFS。 |
 | **网络、时间与 Harbor** | 节点 IP、Pod CIDR（默认 `10.233.64.0/18`）、Service CIDR（默认 `10.233.0.0/18`）与现场路由互不冲突；代理变量需绕过集群网段与 Harbor 域名。含 Kubernetes 的完整部署强制启用 HTTPS Harbor（`HARBOR_HTTP=false`）；3 控制面高可用须配置 `ENDPOINT_TYPE=kube-vip`、`haproxy` 或 `external`。节点沿用系统默认 iptables 后端（不强切 legacy）；复用曾部署过 K8s 的节点须保证 iptables/ip6tables 后端一致且无另一套表残留。 |
 
@@ -285,47 +293,47 @@ sudo bash deploy.sh add-workers --nodes workers.env --state-dir "runtime/cli/<�
 
 ## 8. 离线目录增量维护、介质更新与自测回归
 
-### 8.1 打包与使用热代码增量更新包
+### 8.1 分离打包与代码版本升级
 
-当冷资产 `assets/`（离线镜像制品、系统依赖包、静态工具）未变更，仅更新脚本、Playbook、Web 工作台或文档时，无需重传全量包，直接打包并分发约 1 MB 的热代码增量包（`*-app.tar.gz`）：
+推荐默认将离线冷资产（`*-assets.tar.gz`，约 9.2 GB，含 `artifact/`、`deps/`、`tools/`）与热代码（`*-app.tar.gz`，约 1 MB）分开交付。`--name` 参数会同步设置归档内的顶层目录名，解压即落入独立版本目录，不覆盖旧版本；代码启动时自动发现同级 `../assets`，全程零软链、零额外参数。
 
-**1. 打包增量更新包与校验文件（制包端）**
+**1. 制包端打包（生成代码包与资产包并自动刷新 SHA256SUMS）**
 
 ```bash
-# 打包热代码增量包（自动排除 assets/、runtime/、.git、测试缓存与 macOS 扩展属性，属主归一为 root:root，并自动刷新输出目录 SHA256SUMS）
-bash tools/pack-release.sh --mode app --name delivery-v4.0.10 --output ../release-v4.0.10
+# 仅代码变更时（高频，约 1 MB，归档顶层目录自动命名为 delivery-v4.0.12/）
+bash tools/pack-release.sh --mode app --name delivery-v4.0.12 --output ../release-v4.0.12
+
+# 首次交付或离线镜像/依赖有变更时（约 9.2 GB，归档顶层目录为 assets/）
+bash tools/pack-release.sh --mode assets --name delivery-v4.0.12 --output ../release-v4.0.12
 
 # 复核自动生成的校验清单
-(cd ../release-v4.0.10 && cat SHA256SUMS)
+(cd ../release-v4.0.12 && cat SHA256SUMS)
 ```
 
-> 如需给全新现场一次交付完整离线介质，改为 `--mode full`（生成包含 `assets/` 的完整包）；仅同步冷资产底座时用 `--mode assets`。
+> 如个别现场仍需要单包合体介质，保留 `--mode full` 兼容（需包内存在 `./assets`）。
 
-**2. 使用增量更新包升级（离线现场控制端）**
+**2. 离线现场首次部署与后续升级（推荐同级布局）**
 
-现场升级一律将增量包解压至**新目录**并复用既有 `assets/`，**严禁直接覆盖正在使用的旧目录**（避免破坏既有 `runtime/` 下的状态回执、日志与台账）：
+推荐目录结构：`/opt/rise/assets/`（冷资产底座）与 `/opt/rise/delivery-<版本>/`（各版本代码）平级存放，**严禁覆盖正在使用的旧代码目录**：
 
 ```bash
-# 1) 校验增量包完整性
+cd /opt/rise
+
+# 1) 校验待解压包完整性
 sha256sum -c SHA256SUMS
 
-# 2) 解压到独立新目录（示例：原目录为 /opt/rise/delivery-v4.0.10，新目录加上日期或小版本后缀）
-mkdir -p /opt/rise/delivery-v4.0.10-patch1
-tar --strip-components=1 -xzf delivery-v4.0.10-app.tar.gz -C /opt/rise/delivery-v4.0.10-patch1
-cd /opt/rise/delivery-v4.0.10-patch1
+# 2) 直接解压新版代码包（自带版本目录，不覆盖旧目录，无需 --strip-components）
+tar -xzf delivery-v4.0.12-app.tar.gz
 
-# 3) 复用既有冷资产 assets/（以下两种方式任选其一）
-# 方式 A（推荐）：软链指向原目录或共享底座的 assets/，后续命令与常规用法完全一致
-ln -s /opt/rise/delivery-v4.0.10/assets ./assets
+# 3) 进入新目录直接运行（自动发现同级 /opt/rise/assets，无需 ln -s 或 --assets-dir）
+cd /opt/rise/delivery-v4.0.12
 bash deploy.sh web --port 8765
-
-# 方式 B：不建软链，通过环境变量或 --assets-dir 动态指定
-RISE_ASSETS_DIR=/opt/rise/delivery-v4.0.10/assets bash deploy.sh web --port 8765
-# 或 CLI：sudo ./deploy.sh cli --assets-dir /opt/rise/delivery-v4.0.10/assets --step all --env /srv/rise-config/site.env
+# CLI 同样免传资产参数：sudo ./deploy.sh cli --step all --env /srv/rise-config/site.env
 ```
 
-- **已有集群续跑与运维**：如需用新目录代码对原目录已部署集群执行 `status`/`verify`/`resume`/`reset`/`redeploy`/`add-workers`，通过 `--state-dir /opt/rise/delivery-v4.0.10/runtime/cli/<集群名>/state`（Web 模式通过 `--executor-data-dir` 与 `--work-root`）指向原运行态目录即可。
-- **快速回滚**：旧目录与 `runtime/` 全程未被覆盖，如新版异常，停止新版进程并切回旧目录运行即可瞬时回滚。
+- **若冷资产不在同级 `../assets`**（例如历史单包解压在 `/opt/rise/delivery-v4.0.10/assets` 或独立挂盘 `/data/rise-assets`）：直接通过 `RISE_ASSETS_DIR=/data/rise-assets bash deploy.sh web --port 8765` 或 `--assets-dir /data/rise-assets` 显式指定即可，或一次性 `mv /opt/rise/delivery-v4.0.10/assets /opt/rise/assets` 迁至同级目录。
+- **已有集群续跑与运维**：如需用新版本代码对旧版本已部署集群执行 `status`/`verify`/`resume`/`reset`/`redeploy`/`add-workers`，通过 `--state-dir /opt/rise/delivery-v4.0.11/runtime/cli/<集群名>/state`（Web 模式通过 `--executor-data-dir` 与 `--work-root`）指向原运行态目录即可。
+- **快速回滚**：旧版本目录与 `runtime/` 全程未被覆盖，如新版异常，停止新版进程并切回旧目录运行即可瞬时回滚。
 
 ### 8.2 离线制品目录增量维护与自测回归
 
@@ -358,17 +366,17 @@ bash tools/pack-release.sh --mode app
 
 ---
 
-## 9. 随包第三方组件与许可
+## 9. 离线资产第三方组件与许可
 
-顶层编排与交付脚本不改变以下随包第三方组件的原有开源许可条款：
+顶层编排与交付脚本不改变以下第三方组件的原有开源许可条款：
 
-| 组件 | 随包位置与版本 | 上游项目 / 许可说明 |
+| 组件 | 资产位置与版本 | 上游项目 / 许可说明 |
 | --- | --- | --- |
-| KubeKey | `assets/tools/{amd64,arm64}/kk`（随包 `v4.0.10`） | Apache-2.0（[kubesphere/kubekey](https://github.com/kubesphere/kubekey)） |
+| KubeKey | `assets/tools/{amd64,arm64}/kk`（`v4.0.10`） | Apache-2.0（[kubesphere/kubekey](https://github.com/kubesphere/kubekey)） |
 | jq | `assets/tools/{amd64,arm64}/jq`（`1.8.1` 静态二进制） | MIT（[jqlang/jq](https://github.com/jqlang/jq)） |
 | BusyBox | `assets/tools/{amd64,arm64}/busybox`（`1.37.0` Debian 纯静态 ELF） | GPL-2.0（[busybox.net](https://busybox.net/)） |
 | pigz | `assets/tools/{amd64,arm64}/pigz`（`2.8` + `zlib` 纯静态 ELF） | zlib license（[zlib.net/pigz](https://zlib.net/pigz/)） |
-| ORAS | `assets/artifact/tools/{amd64,arm64}/oras_1.3.0_linux_*.tar.gz` | Apache-2.0（随包副本见 [licenses/ORAS-1.3.0-LICENSE](licenses/ORAS-1.3.0-LICENSE)） |
+| ORAS | `assets/artifact/tools/{amd64,arm64}/oras_1.3.0_linux_*.tar.gz` | Apache-2.0（许可副本见 [licenses/ORAS-1.3.0-LICENSE](licenses/ORAS-1.3.0-LICENSE)） |
 | nerdctl | `assets/artifact/tools/{amd64,arm64}/nerdctl-2.2.1-linux-*.tar.gz` | Apache-2.0（[containerd/nerdctl](https://github.com/containerd/nerdctl)） |
 | Kubernetes / etcd / Harbor / CRI / CNI | `assets/artifact/kubekey/`（候选 Kubernetes `v1.36.4`、`v1.35.8`、`v1.34.11`、`v1.33.13`，Harbor `v2.16.0`） | 详列于 [assets/artifact/kubekey/manifests.yaml](assets/artifact/kubekey/manifests.yaml) 与 [kk-project/roles/defaults/vars/](kk-project/roles/defaults/vars/)，以各自上游发行许可为准 |
 | 离线 OS 系统依赖包 | `assets/deps/k8s-depends_<os>_<arch>.tgz` | 各发行版原始 `.deb`/`.rpm` 二进制包，版权与许可随各软件包 `/usr/share/doc/` 或发行说明保留 |

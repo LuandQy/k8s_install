@@ -3,7 +3,15 @@
 # 交付默认随带 v4.0.10；切换版本必须同时核对摘要，并在需要时重新打包离线制品与重新验收。
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-ASSETS_ROOT="${RISE_ASSETS_DIR:-$ROOT/assets}"
+if [ -n "${RISE_ASSETS_DIR:-}" ]; then
+    ASSETS_ROOT="${RISE_ASSETS_DIR%/}"
+elif [ -d "$ROOT/assets" ]; then
+    ASSETS_ROOT="$ROOT/assets"
+elif [ -d "$(dirname -- "$ROOT")/assets" ]; then
+    ASSETS_ROOT="$(dirname -- "$ROOT")/assets"
+else
+    ASSETS_ROOT="$ROOT/assets"
+fi
 VERSION=''
 ARCH_REQUEST=both
 APPLY=false

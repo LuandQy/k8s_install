@@ -95,12 +95,12 @@
       "enum": [
         "v4.0.10"
       ],
-      "help": "固定使用随包内置的 KubeKey v4.0.10 二进制，与离线制品及校验清单保持一致。",
+      "help": "固定使用离线资产目录内置的 KubeKey v4.0.10 二进制，与离线制品及校验清单保持一致。",
       "option_labels": {
-        "v4.0.10": "KubeKey 4.0.10（随包）"
+        "v4.0.10": "KubeKey 4.0.10（离线资产）"
       },
       "option_help": {
-        "v4.0.10": "当前交付包内置的 KubeKey v4.0.10 二进制与校验摘要。"
+        "v4.0.10": "离线资产目录内置的 KubeKey v4.0.10 二进制与校验摘要。"
       }
     },
     {
@@ -143,7 +143,7 @@
           "k8s"
         ]
       },
-      "help": "默认启用：在前置准备阶段为全部 K8s 节点安装随包 nerdctl（v2.2.1）并写入 /etc/nerdctl/nerdctl.toml（namespace=k8s.io, cgroup_manager=systemd）。"
+      "help": "默认启用：在前置准备阶段为全部 K8s 节点安装离线资产内置 nerdctl（v2.2.1）并写入 /etc/nerdctl/nerdctl.toml（namespace=k8s.io, cgroup_manager=systemd）。"
     },
     {
       "key": "K8S_DOMAIN",
@@ -813,11 +813,11 @@
     },
     {
       "key": "ARTIFACT_FILE",
-      "label": "随包离线目录 / 离线资源路径",
+      "label": "离线制品目录 / 离线资源路径",
       "group": "artifact",
       "type": "string",
       "default": "",
-      "help": "指向离线冷资产目录中的 assets/artifact/kubekey 目录（或由 --assets-dir / RISE_ASSETS_DIR 指定的外部资产目录，内含全部 K8s、Harbor 离线二进制、Chart 与容器镜像）。通常保持默认值即可，路径不可含空格、中文或 ..，支持符号链接。"
+      "help": "默认自动发现当前目录 ./assets 或同级 ../assets 中的 artifact/kubekey（也支持由 --assets-dir / RISE_ASSETS_DIR 指定外部共用目录，内含全部 K8s、Harbor 离线二进制、Chart 与容器镜像）。通常保持默认值即可，路径不可含空格、中文或 ..，支持符号链接。"
     },
     {
       "key": "ARTIFACT_SHA256",
@@ -825,7 +825,7 @@
       "group": "artifact",
       "type": "string",
       "default": "",
-      "help": "目录模式为 <目录>/SHA256SUMS 的 64 位小写 SHA256，归档模式为 .tgz 的 SHA256；可留空，预览与提交部署时将自动匹配随包清单或流式计算。"
+      "help": "目录模式为 <目录>/SHA256SUMS 的 64 位小写 SHA256，归档模式为 .tgz 的 SHA256；可留空，预览与提交部署时将自动匹配离线资产清单或流式计算。"
     },
     {
       "key": "DEPS_MODE",
@@ -837,13 +837,13 @@
         "bundle",
         "preinstalled"
       ],
-      "help": "默认使用 assets/deps/ 多发行版精简依赖包（bundle）；若现场目标节点已预先装好系统依赖，可选择 preinstalled。",
+      "help": "默认自动发现 ./assets/deps 或同级 ../assets/deps 下的多发行版精简依赖包（bundle）；若现场目标节点已预先装好系统依赖，可选择 preinstalled。",
       "option_labels": {
-        "bundle": "使用通用精简系统依赖包（assets/deps/，推荐）",
+        "bundle": "使用离线精简系统依赖包（assets/deps/，推荐）",
         "preinstalled": "节点依赖已预装"
       },
       "option_help": {
-        "bundle": "按节点 OS/arch 自动匹配 assets/deps/k8s-depends_<os>_<arch>.tgz（支持 RISE_ASSETS_DIR 或自定义 DEPS_DIR）并下发静态 busybox。",
+        "bundle": "按节点 OS/arch 自动匹配离线资产目录中 deps/k8s-depends_<os>_<arch>.tgz（自动发现 ./assets 与同级 ../assets，或由 RISE_ASSETS_DIR / DEPS_DIR 指定）并下发静态 busybox。",
         "preinstalled": "须管理员确认各节点依赖已经具备；选择此项本身不证明已安装，实际仍逐项核验关键命令。"
       }
     },
@@ -859,7 +859,7 @@
           "bundle"
         ]
       },
-      "help": "DEPS_MODE=bundle 时使用；留空则默认读取 assets/deps/（或 RISE_ASSETS_DIR/deps）。"
+      "help": "DEPS_MODE=bundle 时使用；留空则自动发现 ./assets/deps 或同级 ../assets/deps（或 RISE_ASSETS_DIR/deps）。"
     },
     {
       "key": "SSH_AUTH_MODE",

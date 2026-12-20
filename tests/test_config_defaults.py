@@ -278,7 +278,7 @@ validate_password
         self.assertEqual(assets_path.deps_dir(ROOT), ROOT / 'assets' / 'deps')
 
         with tempfile.TemporaryDirectory() as tmp:
-            tpath = Path(tmp)
+            tpath = Path(tmp).resolve()
             proj = tpath / 'app-only'
             ext_assets = tpath / 'shared-assets'
             proj.mkdir()
@@ -289,8 +289,38 @@ validate_password
             (art_kk / 'SHA256SUMS').write_text('deadbeef  ./manifests.yaml\n', encoding='utf-8')
             (ext_assets / 'artifact' / 'SHA256SUMS').write_text('a' * 64 + '  ./kubekey/SHA256SUMS\n', encoding='utf-8')
 
+            # Sibling ../assets auto-discovery (no RISE_ASSETS_DIR, no ./assets)
+            sibling_assets = tpath / 'assets'
+            sib_kk = sibling_assets / 'artifact' / 'kubekey'
+            sib_kk.mkdir(parents=True)
+            (sib_kk / 'manifests.yaml').write_text('apiVersion: v1\n', encoding='utf-8')
+            (sib_kk / 'SHA256SUMS').write_text('deadbeef  ./manifests.yaml\n', encoding='utf-8')
+            (sibling_assets / 'artifact' / 'SHA256SUMS').write_text('b' * 64 + '  ./kubekey/SHA256SUMS\n', encoding='utf-8')
+            (sibling_assets / 'deps').mkdir(parents=True)
+
             prev = os.environ.get('RISE_ASSETS_DIR')
             try:
+                os.environ.pop('RISE_ASSETS_DIR', None)
+                self.assertEqual(assets_path.assets_dir(proj), sibling_assets)
+                self.assertEqual(assets_path.artifact_dir(proj), sibling_assets / 'artifact')
+                self.assertEqual(assets_path.deps_dir(proj), sibling_assets / 'deps')
+                self.assertTrue(assets_path.is_within_allowed_roots(proj, sib_kk))
+                sugg_sib = server.artifact_suggestion(proj)
+                self.assertEqual(sugg_sib['value'], str(sib_kk))
+                self.assertEqual(artifact_digest.resolve(proj, str(sib_kk)), 'b' * 64)
+
+                # Shell resolve_assets_dir also discovers sibling ../assets
+                common_src = (ROOT / 'lib' / 'common.sh').read_text(encoding='utf-8')
+                fn_start = common_src.index('resolve_assets_dir() {')
+                fn_end = common_src.index('\n}', fn_start) + 2
+                fn_body = common_src[fn_start:fn_end]
+                sh_res = subprocess.run(
+                    ['/bin/bash', '-c', f'set -euo pipefail; unset RISE_ASSETS_DIR; ROOT="{proj}"; {fn_body}; resolve_assets_dir'],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(Path(sh_res.stdout.strip()).resolve(), sibling_assets.resolve())
+
+                # Explicit RISE_ASSETS_DIR overrides sibling ../assets
                 os.environ['RISE_ASSETS_DIR'] = str(ext_assets)
                 sugg = server.artifact_suggestion(proj)
                 self.assertEqual(sugg['value'], str(art_kk))
@@ -300,6 +330,22 @@ validate_password
                     os.environ.pop('RISE_ASSETS_DIR', None)
                 else:
                     os.environ['RISE_ASSETS_DIR'] = prev
+
+        # Verify pack-release.sh --mode app --name renames top-level directory and excludes assets/
+        with tempfile.TemporaryDirectory() as pack_out:
+            pack_res = subprocess.run(
+                ['/bin/bash', str(ROOT / 'tools' / 'pack-release.sh'), '--mode', 'app',
+                 '--name', 'delivery-v4.0.12', '--output', pack_out],
+                capture_output=True, text=True, check=True,
+            )
+            tarball = Path(pack_out) / 'delivery-v4.0.12-app.tar.gz'
+            self.assertTrue(tarball.is_file(), pack_res.stdout + pack_res.stderr)
+            self.assertTrue((Path(pack_out) / 'SHA256SUMS').is_file())
+            list_res = subprocess.run(['tar', '-tzf', str(tarball)], capture_output=True, text=True, check=True)
+            entries = [line for line in list_res.stdout.splitlines() if line]
+            self.assertTrue(any(e == 'delivery-v4.0.12/deploy.sh' for e in entries), entries[:20])
+            self.assertFalse(any(e.startswith('delivery-v4.0.10/') for e in entries))
+            self.assertFalse(any('/assets/' in e or e.endswith('/assets') for e in entries))
 
         dry = subprocess.run(
             ['/bin/bash', str(ROOT / 'tools' / 'pack-release.sh'), '--mode', 'app', '--dry-run'],

@@ -52,7 +52,15 @@ for pair in "amd64:62" "arm64:183"; do
     deb_name="${deb_name//%2B/+}"
     [ -n "$deb_name" ] || { printf '[ERROR] 未在 %s 找到 %s busybox-static .deb\n' "$DEBIAN_POOL" "$rarch" >&2; exit 1; }
     curl -fsSL --connect-timeout 10 --max-time 60 "$DEBIAN_POOL/$deb_name" -o "$TMP/$rarch.deb"
-    tools_base="${RISE_ASSETS_DIR:-$ROOT/assets}/tools"
+    if [ -n "${RISE_ASSETS_DIR:-}" ]; then
+        tools_base="${RISE_ASSETS_DIR%/}/tools"
+    elif [ -d "$ROOT/assets" ]; then
+        tools_base="$ROOT/assets/tools"
+    elif [ -d "$(dirname -- "$ROOT")/assets" ]; then
+        tools_base="$(dirname -- "$ROOT")/assets/tools"
+    else
+        tools_base="$ROOT/assets/tools"
+    fi
     mkdir -p "$tools_base/$rarch"
     extract_deb_busybox "$TMP/$rarch.deb" "$tools_base/$rarch/busybox"
     check_static_elf "$tools_base/$rarch/busybox" "$expect_em"

@@ -730,7 +730,7 @@ def main():
     parser.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1])
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--kubernetes')
-    parser.add_argument('--assets-dir',default=os.environ.get('RISE_ASSETS_DIR',''),help='外部冷资产目录（默认 ./assets）')
+    parser.add_argument('--assets-dir',default=os.environ.get('RISE_ASSETS_DIR',''),help='外部冷资产目录（默认自动发现 ./assets 或同级 ../assets）')
     parser.add_argument('--node-ip',type=ipaddress.IPv4Address,help='显式规划 IPv4；现场未核实则仅生成草案，不会消除网络阻塞')
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument('--host-only',action='store_true',help='仅主机检查；离线完整性标为未验证')

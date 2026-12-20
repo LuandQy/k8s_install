@@ -71,7 +71,7 @@ PLAN_LABELS = {
         'external_url': '外部通用仓库地址',
         'registry_ref': '镜像引用前缀',
         'username': '仓库访问账号（不含密码）',
-        'upload': '自动上传随包离线镜像',
+        'upload': '自动上传离线制品镜像',
         'tls_mode': 'TLS 校验模式',
     },
     'storage': {
@@ -599,7 +599,7 @@ def tables(data):
         ['实时健康检查', '否，汇总阶段验收记录', '只读导出工具，不连接目标节点执行实时探测'],
         ['计划 K8s', cfg.get('kubernetes', '-'), '配置声明的目标 Kubernetes 版本'],
         ['实际 K8s', obs.get('version', '未采集'), '从集群受签 identity.json 采集的运行版本'],
-        ['KubeKey', cfg.get('kubekey', '-'), '随包二进制版本'],
+        ['KubeKey', cfg.get('kubekey', '-'), '离线资产二进制版本'],
         ['实际集群 UID', obs.get('uid', '未采集'), 'kube-system 命名空间真实 UID'],
         ['节点与就绪数', f'{ready_count}/{len(planned_nodes)} Ready', f'计划清单共 {len(planned_nodes)} 个节点'],
         ['API 入口', f"{net_cfg.get('type', '-')} / {net_cfg.get('endpoint') or '单控制平面节点直连'}", 'Kubernetes 控制平面入口方式与地址'],

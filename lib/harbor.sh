@@ -3,14 +3,17 @@
 set -euo pipefail
 umask 077
 HARBOR_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+HARBOR_SIBLING_ASSETS="$(dirname -- "$HARBOR_ROOT")/assets"
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:amd64)
         if [ -n "${RISE_ASSETS_DIR:-}" ] && [ -x "${RISE_ASSETS_DIR%/}/tools/amd64/jq" ]; then export PATH="${RISE_ASSETS_DIR%/}/tools/amd64:$PATH"
         elif [ -x "$HARBOR_ROOT/assets/tools/amd64/jq" ]; then export PATH="$HARBOR_ROOT/assets/tools/amd64:$PATH"
+        elif [ -x "$HARBOR_SIBLING_ASSETS/tools/amd64/jq" ]; then export PATH="$HARBOR_SIBLING_ASSETS/tools/amd64:$PATH"
         elif [ -x "$HARBOR_ROOT/tools/amd64/jq" ]; then export PATH="$HARBOR_ROOT/tools/amd64:$PATH"; fi;;
     Linux:aarch64|Linux:arm64)
         if [ -n "${RISE_ASSETS_DIR:-}" ] && [ -x "${RISE_ASSETS_DIR%/}/tools/arm64/jq" ]; then export PATH="${RISE_ASSETS_DIR%/}/tools/arm64:$PATH"
         elif [ -x "$HARBOR_ROOT/assets/tools/arm64/jq" ]; then export PATH="$HARBOR_ROOT/assets/tools/arm64:$PATH"
+        elif [ -x "$HARBOR_SIBLING_ASSETS/tools/arm64/jq" ]; then export PATH="$HARBOR_SIBLING_ASSETS/tools/arm64:$PATH"
         elif [ -x "$HARBOR_ROOT/tools/arm64/jq" ]; then export PATH="$HARBOR_ROOT/tools/arm64:$PATH"; fi;;
 esac
 settings="$1"; action="${2:-projects}"

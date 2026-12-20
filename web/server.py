@@ -105,7 +105,7 @@ def artifact_suggestion(project):
         if not tgz_candidate.is_file():
             raise ValueError('not a regular bundled archive')
     except (OSError, ValueError):
-        return {'value': None, 'reason': '未找到固定路径 assets/artifact/kubekey（或外部 RISE_ASSETS_DIR）；不会扫描其他目录，请核对离线资产目录。'}
+        return {'value': None, 'reason': '未找到离线资产目录（已检查 ./assets、同级 ../assets 与 RISE_ASSETS_DIR 下的 artifact/kubekey）；请将离线资产包解压为同级 ../assets 或通过 --assets-dir 指定。'}
     return {'value': str(tgz_candidate), 'reason': '来自当前资产目录的离线归档路径；填入后仍须按交付清单核验 SHA256。'}
 
 
@@ -581,7 +581,7 @@ def main():
     parser.add_argument('--config-only', action='store_true', help='仅启动配置工作台，不启用内置部署执行器')
     parser.add_argument('--executor-data-dir', default=default_executor_dir, help='内置执行器任务、日志与集群状态目录（默认当前发布目录下 runtime/web-executor）')
     parser.add_argument('--work-root', default=default_work_root, help='内置执行器工作目录（默认当前发布目录下 runtime/work）')
-    parser.add_argument('--assets-dir', default=os.environ.get('RISE_ASSETS_DIR', ''), help='外部冷资产目录（含 artifact/、deps/、tools/；默认读取当前发布目录下 assets/）')
+    parser.add_argument('--assets-dir', default=os.environ.get('RISE_ASSETS_DIR', ''), help='外部冷资产目录（含 artifact/、deps/、tools/；默认自动发现 ./assets 或同级 ../assets）')
     args = parser.parse_args()
     if args.assets_dir:
         os.environ['RISE_ASSETS_DIR'] = args.assets_dir

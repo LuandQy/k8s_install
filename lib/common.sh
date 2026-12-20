@@ -11,8 +11,21 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] ||
 fi
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 resolve_assets_dir() {
-    local base="${RISE_ASSETS_DIR:-$ROOT/assets}"
-    printf '%s\n' "${base%/}"
+    if [ -n "${RISE_ASSETS_DIR:-}" ]; then
+        printf '%s\n' "${RISE_ASSETS_DIR%/}"
+        return 0
+    fi
+    if [ -d "$ROOT/assets" ]; then
+        printf '%s\n' "$ROOT/assets"
+        return 0
+    fi
+    local sibling
+    sibling="$(dirname -- "$ROOT")/assets"
+    if [ -d "$sibling" ] && { [ -e "$sibling/artifact" ] || [ -e "$sibling/deps" ] || [ -e "$sibling/tools" ]; }; then
+        printf '%s\n' "$sibling"
+        return 0
+    fi
+    printf '%s\n' "$ROOT/assets"
 }
 resolve_asset_subpath() {
     local rel="$1" base
@@ -258,7 +271,7 @@ choose_kk() {
     local rel
     case "$(uname -m)" in x86_64|amd64) rel=tools/amd64/kk;; aarch64|arm64) rel=tools/arm64/kk;; *) die '控制机架构不支持';; esac
     KK="$(resolve_asset_subpath "$rel")"
-    [ -x "$KK" ] || die "缺少可执行文件 $KK（默认位于 assets/$rel，或通过 RISE_ASSETS_DIR 指定外部资产目录）；请运行 ./tools/kk-fetch.sh --version $KK_VERSION --apply"
+    [ -x "$KK" ] || die "缺少可执行文件 $KK（自动查找 ./assets 与同级 ../assets，或通过 --assets-dir / RISE_ASSETS_DIR 指定）；请确认离线资产包已解压或运行 ./tools/kk-fetch.sh --version $KK_VERSION --apply"
     local version_output actual_version
     version_output=$("$KK" version 2>&1) || die "kk version 执行失败: $version_output"
     actual_version=$(printf '%s\n' "$version_output" | jq -er '.gitVersion | select(type=="string")') || die "无法解析 kk 版本 JSON: $version_output"

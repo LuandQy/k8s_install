@@ -32,12 +32,24 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$MODE" in app|assets|full) ;; *) printf '[ERROR] --mode 必须为 app/assets/full\n' >&2; exit 2;; esac
-[ -n "$NAME_PREFIX" ] || { printf '[ERROR] --name 不能为空\n' >&2; exit 2; }
+[[ "$NAME_PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || { printf '[ERROR] --name 仅允许字母、数字与 ._-: %s\n' "$NAME_PREFIX" >&2; exit 2; }
 
 PARENT_DIR="$(cd -- "$(dirname -- "$ROOT")" && pwd)"
 BASE_NAME="$(basename -- "$ROOT")"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd -- "$OUT_DIR" && pwd)"
+
+resolve_pack_assets_dir() {
+    if [ -n "${RISE_ASSETS_DIR:-}" ] && [ -d "${RISE_ASSETS_DIR%/}" ]; then
+        printf '%s\n' "${RISE_ASSETS_DIR%/}"
+    elif [ -d "$ROOT/assets" ]; then
+        printf '%s\n' "$ROOT/assets"
+    elif [ -d "$PARENT_DIR/assets" ] && { [ -d "$PARENT_DIR/assets/artifact" ] || [ -d "$PARENT_DIR/assets/deps" ] || [ -d "$PARENT_DIR/assets/tools" ]; }; then
+        printf '%s\n' "$PARENT_DIR/assets"
+    else
+        return 1
+    fi
+}
 
 EXCLUDES=(
     --exclude=.git
@@ -58,30 +70,46 @@ EXCLUDES=(
 )
 
 TAR_FLAGS=()
+TAR_RENAME_FLAGS=()
 TAR_VER="$(tar --version 2>&1 || true)"
 case "$TAR_VER" in
     *bsdtar*)
         TAR_FLAGS=(--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root)
+        if [ "$NAME_PREFIX" != "$BASE_NAME" ]; then
+            TAR_RENAME_FLAGS=(-s "|^${BASE_NAME}|${NAME_PREFIX}|S")
+        fi
         ;;
     *GNU*)
         TAR_FLAGS=(--no-xattrs --owner=0 --group=0)
+        if [ "$NAME_PREFIX" != "$BASE_NAME" ]; then
+            TAR_RENAME_FLAGS=(--transform="flags=r;s|^${BASE_NAME}|${NAME_PREFIX}|")
+        fi
         ;;
 esac
 
 case "$MODE" in
     app)
         TARGET="${OUT_DIR}/${NAME_PREFIX}-app.tar.gz"
-        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" --exclude="${BASE_NAME}/assets" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
+        CMD=(tar ${TAR_FLAGS[@]+"${TAR_FLAGS[@]}"} ${TAR_RENAME_FLAGS[@]+"${TAR_RENAME_FLAGS[@]}"} "${EXCLUDES[@]}" --exclude="${BASE_NAME}/assets" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
         ;;
     assets)
-        [ -d "$ROOT/assets" ] || { printf '[ERROR] 缺少 assets 目录: %s/assets\n' "$ROOT" >&2; exit 1; }
+        ASSETS_SRC="$(resolve_pack_assets_dir)" || { printf '[ERROR] 缺少 assets 目录（已查找 %s/assets、%s/assets 与 RISE_ASSETS_DIR）\n' "$ROOT" "$PARENT_DIR" >&2; exit 1; }
+        ASSETS_PARENT="$(cd -- "$(dirname -- "$ASSETS_SRC")" && pwd)"
+        ASSETS_BASE="$(basename -- "$ASSETS_SRC")"
+        ASSETS_RENAME_FLAGS=()
+        if [ "$ASSETS_BASE" != "assets" ]; then
+            case "$TAR_VER" in
+                *bsdtar*) ASSETS_RENAME_FLAGS=(-s "|^${ASSETS_BASE}|assets|S") ;;
+                *GNU*) ASSETS_RENAME_FLAGS=(--transform="flags=r;s|^${ASSETS_BASE}|assets|") ;;
+            esac
+        fi
         TARGET="${OUT_DIR}/${NAME_PREFIX}-assets.tar.gz"
-        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" -czf "$TARGET" -C "$ROOT" assets)
+        CMD=(tar ${TAR_FLAGS[@]+"${TAR_FLAGS[@]}"} ${ASSETS_RENAME_FLAGS[@]+"${ASSETS_RENAME_FLAGS[@]}"} "${EXCLUDES[@]}" -czf "$TARGET" -C "$ASSETS_PARENT" "$ASSETS_BASE")
         ;;
     full)
-        [ -d "$ROOT/assets" ] || { printf '[ERROR] 缺少 assets 目录: %s/assets\n' "$ROOT" >&2; exit 1; }
+        [ -d "$ROOT/assets" ] || { printf '[ERROR] --mode full 需要包内存在 assets 目录: %s/assets（分离交付请分别使用 --mode app 与 --mode assets）\n' "$ROOT" >&2; exit 1; }
         TARGET="${OUT_DIR}/${NAME_PREFIX}.tar.gz"
-        CMD=(tar "${TAR_FLAGS[@]}" "${EXCLUDES[@]}" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
+        CMD=(tar ${TAR_FLAGS[@]+"${TAR_FLAGS[@]}"} ${TAR_RENAME_FLAGS[@]+"${TAR_RENAME_FLAGS[@]}"} "${EXCLUDES[@]}" -czf "$TARGET" -C "$PARENT_DIR" "$BASE_NAME")
         ;;
 esac
 

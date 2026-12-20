@@ -60,7 +60,7 @@
                 <button id="view-form" class="button quiet compact active" type="button" aria-pressed="true">表单编辑</button>
                 <button id="view-env" class="button quiet compact" type="button" aria-pressed="false">env 预览</button>
               </div>
-              <button id="use-package-artifact" class="button secondary compact" type="button">使用随包离线目录</button>
+              <button id="use-package-artifact" class="button secondary compact" type="button">自动填入离线资产目录</button>
               <button id="import-env" class="button quiet compact" type="button">导入 .env</button>
               <button id="export-env" class="button quiet compact" type="button">导出 .env</button>
               <input id="import-env-file" type="file" accept=".env,text/plain" hidden>
@@ -402,8 +402,8 @@
       <p>默认拓扑为 3 控制平面 HA + kube-vip + 单 Harbor，依赖默认 <code>bundle</code>。单机模板使用 local 连接。仓库支持单机受管 Harbor（<code>harbor</code>）、双节点 HA Harbor + VIP（<code>ha-harbor</code>）与仅部署 K8s 对接已有外部仓库（<code>external-registry</code>，统一覆盖外部 Harbor 与各类标准 OCI 仓库）；独立 HA Harbor 部署完成后可在「受管集群与运维」一键回填地址、CA 与只读策略发起 K8s 部署。</p>
       <h3>密码与配置</h3>
       <p>Harbor 管理员密码默认 <code>Harbor@123456</code>，可在勾选 Harbor 角色的矩阵行直接修改，所有 Harbor 行共享同一个页面值；节点 SSH 密码按行独立（<code>password</code> 模式必填，<code>bootstrap</code> 免密分发模式可按新机选填或留空复用已有免密）。密码只存在于当前页面内存，默认 .env 导出和配置对象不包含密码。</p>
-      <h3>随包离线目录与自动校验（含历史离线归档 SHA256）</h3>
-      <p>「随包离线目录 / 离线资源路径」指向冷资产目录中的 <code>assets/artifact/kubekey</code>（支持通过 <code>--assets-dir</code> 或 <code>RISE_ASSETS_DIR</code> 指定外部共用目录，内含全部 K8s/Harbor 离线二进制、Chart 与镜像），通常保持默认即可，也支持迁移至外部目录或复用历史 <code>.tgz</code> 归档（支持任意绝对路径与符号链接）。后端在执行校验、预览和部署前会按路径自动读取同目录 <code>.sha256</code> 或 <code>assets/artifact/SHA256SUMS</code>；若未命中摘要文件，则在执行前自动计算目录根 <code>SHA256SUMS</code> 或流式计算归档 SHA256 并交由 CLI 复核。</p>
+      <h3>离线资产目录与自动校验（含历史离线归档 SHA256）</h3>
+      <p>「离线制品目录 / 离线资源路径」默认自动发现当前目录 <code>./assets</code> 或同级 <code>../assets</code> 中的 <code>artifact/kubekey</code>（也支持通过 <code>--assets-dir</code> 或 <code>RISE_ASSETS_DIR</code> 指定外部共用目录，内含全部 K8s/Harbor 离线二进制、Chart 与镜像），通常保持默认即可，也支持迁移至外部目录或复用历史 <code>.tgz</code> 归档（支持任意绝对路径与符号链接）。后端在执行校验、预览和部署前会按路径自动读取同目录 <code>.sha256</code> 或 <code>artifact/SHA256SUMS</code>；若未命中摘要文件，则在执行前自动计算目录根 <code>SHA256SUMS</code> 或流式计算归档 SHA256 并交由 CLI 复核。</p>
       <h3>执行器与 CLI 对齐</h3>
       <p>运行 <code>bash deploy.sh web</code> 时会自动 <code>sudo</code> 提权至 <code>root</code> 并默认监听 <code>0.0.0.0:8765</code>（<code>--config-only</code> 可免 root 仅配置）。按钮和导出的 env 使用相同字段，CLI 可通过 <code>./deploy.sh cli --step resume --from-step &lt;stage&gt; --force-resume --env &lt;file&gt;</code> 接管。</p>
     </div>
@@ -426,7 +426,7 @@
       </div>
       <div id="destructive-redeploy-fields" class="field-grid destructive-extra" hidden>
         <div class="field"><label for="redeploy-kube-version">目标 Kubernetes 版本（留空沿用原版本）</label><select id="redeploy-kube-version"></select></div>
-        <div class="field"><label for="redeploy-artifact-file">随包离线目录或历史归档路径（留空沿用原路径）</label><input id="redeploy-artifact-file" type="text" autocomplete="off"></div>
+        <div class="field"><label for="redeploy-artifact-file">离线制品目录或历史归档路径（留空沿用原路径）</label><input id="redeploy-artifact-file" type="text" autocomplete="off"></div>
         <div class="field" id="redeploy-harbor-pw-holder"><label id="redeploy-harbor-pw-label" for="redeploy-harbor-password">Harbor admin 密码</label><input id="redeploy-harbor-password" type="password" autocomplete="new-password" placeholder="默认 Harbor@123456"></div>
       </div>
       <div id="destructive-ssh-fields" class="field-grid destructive-extra" hidden></div>

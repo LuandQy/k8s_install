@@ -3,7 +3,15 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-assets_root="${RISE_ASSETS_DIR:-$root/assets}"
+if [ -n "${RISE_ASSETS_DIR:-}" ]; then
+    assets_root="${RISE_ASSETS_DIR%/}"
+elif [ -d "$root/assets" ]; then
+    assets_root="$root/assets"
+elif [ -d "$(dirname -- "$root")/assets" ]; then
+    assets_root="$(dirname -- "$root")/assets"
+else
+    assets_root="$root/assets"
+fi
 artifact="$assets_root/artifact"
 if [ ! -d "$artifact" ] && [ -z "${RISE_ASSETS_DIR:-}" ] && [ -d "$root/artifact" ]; then
     artifact="$root/artifact"

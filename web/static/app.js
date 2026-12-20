@@ -1041,7 +1041,7 @@
     });
     if (baselineFields.length) {
       const strip = el('div', null, 'baseline-chips');
-      strip.append(el('span', '随包固定基线：', 'small-label'));
+      strip.append(el('span', '交付固定基线：', 'small-label'));
       baselineFields.forEach((field) => {
         const val = primitive(state.config.settings[field.key] || field.default || field.enum[0]);
         const chip = el('span', null, 'baseline-chip');
@@ -1996,7 +1996,7 @@
     const rootHint = (kind === 'single' && base.settings.ALLOW_ROOT_WORKDIR) ? '（检测到工作目录位于根分区，已自动启用 ALLOW_ROOT_WORKDIR=true）' : '';
     const presetLabel = {single: '单机模板', harbor: '仅部署独立 Harbor 模板', 'harbor-single': '仅部署独立 Harbor 模板', 'harbor-ha': '仅部署独立 Harbor（HA）模板', 'k8s-only': '仅部署 K8s（对接外部仓库）模板', ha: '三节点 HA 模板'}[kind] || '预设模板';
     const prefix = wasCustom ? ('已从自定义配置切换并应用「' + presetLabel + '」') : ('已应用「' + presetLabel + '」');
-    if (notify !== false) notice(prefix + rootHint + '；请核对 IP、域名、密码、CA 与随包离线目录路径。', 'success');
+    if (notify !== false) notice(prefix + rootHint + '；请核对 IP、域名、密码、CA 与离线制品目录路径。', 'success');
     else notice('');
   }
   async function exportEnv() {
@@ -3446,7 +3446,7 @@
     if ($('preset-k8s-only')) $('preset-k8s-only').addEventListener('click', () => applyPreset('k8s-only'));
     $('use-package-artifact').addEventListener('click', () => {
       const path = suggestionPath();
-      if (!path) { notice('未检测到可用的随包离线目录。', 'error'); return; }
+      if (!path) { notice('未检测到可用的离线资产目录（./assets 或同级 ../assets）。', 'error'); return; }
       state.config.settings.ARTIFACT_FILE = path; state.config.settings.ARTIFACT_SHA256 = ''; state.config.settings.DEPS_MODE = 'bundle';
       changed(); renderSettings(); notice('已填入离线资产目录下的制品目录（assets/artifact/kubekey）；校验摘要将在执行前自动匹配。', 'success');
     });

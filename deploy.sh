@@ -56,7 +56,7 @@ artifact-sha256 --file /绝对路径：本地流式摘要（与 Web 工作台按
 web [--host 0.0.0.0] [--port 8765] [--assets-dir 资产目录] [--config-only]：启动本机 Web（非 --config-only 时自动提权支持直接部署；传 --host 127.0.0.1 仅限本机，--config-only 仅配置）。
 config-check --env 文件 [--json]：仅校验可信 Bash env，输出公开参数，不写状态、不连接节点。
 plan --env 文件 [--json]：schema_version=1 静态计划；不是执行授权，不表示环境可部署。
---assets-dir 资产目录：覆盖默认 ./assets 目录（等同于设置环境变量 RISE_ASSETS_DIR），可共享外部存放的 artifact/deps/tools。
+--assets-dir 资产目录：覆盖默认自动发现的 ./assets 与同级 ../assets 目录（等同于设置环境变量 RISE_ASSETS_DIR），用于指定外部共享的 artifact/deps/tools。
 --components all|harbor|k8s：整套部署、仅仓库、复用仓库安装 K8s。
 --skip-image-import：Harbor 不导入镜像；K8s 安装始终只读仓库。
 --allow-format --confirm-cluster <集群名>：显式授权在非交互 CLI 中执行 format/auto 磁盘格式化（须同时匹配集群名）。
