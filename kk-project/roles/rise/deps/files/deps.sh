@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mode: bundle, preinstalled (legacy online only for test compatibility; iso removed)
+# mode: bundle, online (uses node's existing YUM/DNF/APT repos, including internal mirrors), preinstalled (iso removed)
 set -euo pipefail
 export PATH="/usr/local/bin:$PATH"
 mode="$1"; iso="${2:--}"; nfs_server="${3:-0}"
@@ -134,10 +134,77 @@ PY
         done
         [ "${#rpms[@]}" -gt 0 ] || { echo "bundle 目录缺少 .rpm 包: $pkg_dir" >&2; exit 1; }
         mgr="$(rpm_pkg_mgr)"
-        if [ "$mgr" = yum ] && grep -qE 'release 7\b' /etc/redhat-release 2>/dev/null; then
-            "$mgr" --disablerepo='*' localinstall -y --nogpgcheck "${rpms[@]}"
+        rpm_install_cmd() {
+            if [ "$mgr" = yum ] && grep -qE 'release 7\b' /etc/redhat-release 2>/dev/null; then
+                "$mgr" --disablerepo='*' localinstall -y --nogpgcheck "$@"
+            else
+                "$mgr" --disablerepo='*' install -y --nogpgcheck "$@"
+            fi
+        }
+        # 过滤系统已安装的同包名 RPM，避免强升 rpm / selinux-policy / audit 等基础包引发跨小版本依赖冲突
+        uninstalled_rpms=()
+        if command -v rpm >/dev/null 2>&1; then
+            for f in "${rpms[@]}"; do
+                pkg_name="$(rpm -qp --qf '%{NAME}' "$f" 2>/dev/null || true)"
+                if [ -n "$pkg_name" ] && rpm -q "$pkg_name" >/dev/null 2>&1; then
+                    continue
+                fi
+                uninstalled_rpms+=("$f")
+            done
         else
-            "$mgr" --disablerepo='*' install -y --nogpgcheck "${rpms[@]}"
+            uninstalled_rpms=("${rpms[@]}")
+        fi
+        [ "${#uninstalled_rpms[@]}" -gt 0 ] || uninstalled_rpms=("${rpms[@]}")
+
+        rpm_done=0
+        if command -v createrepo_c >/dev/null 2>&1 || command -v createrepo >/dev/null 2>&1; then
+            cr_cmd="$(command -v createrepo_c 2>/dev/null || command -v createrepo)"
+            if "$cr_cmd" -q "$pkg_dir" >/dev/null 2>&1; then
+                mkdir -p "$tmp/repos.d"
+                cat > "$tmp/repos.d/rise-local.repo" <<EOF
+[rise-local]
+name=RISE Local Bundle
+baseurl=file://$pkg_dir
+enabled=1
+gpgcheck=0
+EOF
+                rpm_wants=()
+                if command -v rpm >/dev/null 2>&1; then
+                    for p in socat conntrack-tools ipset ebtables ipvsadm iptables nfs-utils chrony tar busybox; do
+                        for f in "${rpms[@]}"; do
+                            if [ "$(rpm -qp --qf '%{NAME}' "$f" 2>/dev/null || true)" = "$p" ]; then
+                                rpm_wants+=("$p")
+                                break
+                            fi
+                        done
+                    done
+                fi
+                if [ "${#rpm_wants[@]}" -gt 0 ]; then
+                    if "$mgr" --setopt="reposdir=$tmp/repos.d" --disablerepo='*' --enablerepo=rise-local install -y --nogpgcheck "${rpm_wants[@]}" \
+                        || "$mgr" --setopt="reposdir=$tmp/repos.d" --disablerepo='*' --enablerepo=rise-local install -y --nogpgcheck --nobest --skip-broken "${rpm_wants[@]}"; then
+                        check_missing_deps
+                        [ "${#missing[@]}" -gt 0 ] || rpm_done=1
+                    fi
+                fi
+            fi
+        fi
+
+        if [ "$rpm_done" != 1 ]; then
+            if ! rpm_install_cmd "${uninstalled_rpms[@]}"; then
+                if [ "$mgr" = dnf ]; then
+                    "$mgr" --disablerepo='*' install -y --nogpgcheck --nobest --skip-broken "${uninstalled_rpms[@]}" || true
+                else
+                    rpm_install_cmd --skip-broken "${uninstalled_rpms[@]}" || true
+                fi
+            fi
+            check_missing_deps
+            if [ "${#missing[@]}" -gt 0 ] && [ "${#uninstalled_rpms[@]}" -lt "${#rpms[@]}" ]; then
+                if [ "$mgr" = dnf ]; then
+                    "$mgr" --disablerepo='*' install -y --nogpgcheck --nobest --skip-broken "${rpms[@]}" || true
+                else
+                    rpm_install_cmd --skip-broken "${rpms[@]}" || true
+                fi
+            fi
         fi
     fi
     check_missing_deps
@@ -146,10 +213,14 @@ PY
     exit 0
 fi
 if is_deb_family; then
-    packages=(socat conntrack ipset ebtables ipvsadm tar iptables nfs-common chrony busybox-static)
+    packages=(socat conntrack ipset ipvsadm tar iptables nfs-common chrony)
+    if ! command -v nft >/dev/null && ! command -v ebtables >/dev/null; then packages+=(ebtables); fi
+    if ! command -v busybox >/dev/null; then packages+=(busybox-static); fi
     [ "$nfs_server" != 1 ] || packages+=(nfs-kernel-server)
 else
-    packages=(socat conntrack-tools ipset ebtables ipvsadm tar iptables nfs-utils chrony busybox)
+    packages=(socat conntrack-tools ipset ipvsadm tar iptables nfs-utils chrony)
+    if ! command -v nft >/dev/null && ! command -v ebtables >/dev/null; then packages+=(ebtables); fi
+    if ! command -v busybox >/dev/null; then packages+=(busybox); fi
 fi
 tmp="$(mktemp -d /tmp/rise-deps.XXXXXX)"
 cleanup() {

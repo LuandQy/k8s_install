@@ -52,7 +52,8 @@ resume_marker() {
     local action="$1" line
     while IFS= read -r line; do
         parse_node "$line"
-        node_run "$ROOT/node_scripts/deployment-marker.sh" "$action" "$DEPLOYMENT_ID" "$(component_marker_namespace)"
+        node_run "$ROOT/node_scripts/deployment-marker.sh" "$action" "$DEPLOYMENT_ID" "$(component_marker_namespace)" ||
+            die "节点 ${NODE_NAME}(${NODE_ADDRESS}) 部署归属标记校验失败（action=${action}）"
     done < <(active_node_lines)
 }
 resume_save_receipt() {

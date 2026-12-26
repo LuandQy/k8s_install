@@ -14,6 +14,19 @@ printf 'RISE_CPU_CORES=%s\nRISE_MEM_KB=%s\n' "$(nproc)" "$(awk '/^MemTotal:/{pri
 printf 'RISE_IPS=%s\n' "$(ip -o -4 addr show | awk '{print $4}' | cut -d/ -f1 | xargs)"
 printf 'RISE_MACHINE_ID=%s\n' "$(cat "${RISE_MACHINE_ID_FILE:-/etc/machine-id}")"
 printf 'RISE_UUID=%s\n' "$(cat /sys/class/dmi/id/product_uuid 2>/dev/null || true)"
+cgroup_fs="$(stat -fc %T /sys/fs/cgroup 2>/dev/null || true)"
+case "$cgroup_fs" in
+    cgroup2fs) printf 'RISE_CGROUP_VERSION=v2\n' ;;
+    tmpfs) printf 'RISE_CGROUP_VERSION=v1\n' ;;
+    *) printf 'RISE_CGROUP_VERSION=unknown\n' ;;
+esac
+resolv_file="${RISE_RESOLV_FILE:-/etc/resolv.conf}"
+if [ -f "$resolv_file" ] && grep -qE '^[[:space:]]*nameserver[[:space:]]+[^[:space:]#]+' "$resolv_file"; then
+    printf 'RISE_RESOLV_STATUS=ok\n'
+else
+    printf 'RISE_RESOLV_STATUS=empty\n'
+    printf 'RISE_INFO=节点 /etc/resolv.conf 未配置 nameserver，prepare 阶段将自动补写默认网关或 114.114.114.114 兜底 DNS 以保障 CoreDNS/NodeLocalDNS 启动\n'
+fi
 comp="${6:-all}"
 roles_arg="${7:-}"
 check_k8s=1
@@ -24,21 +37,60 @@ if [ -n "$roles_arg" ]; then
     case ",$roles_arg," in *,control_plane,*|*,worker,*|*,etcd,*) ;; *) check_k8s=0 ;; esac
     case ",$roles_arg," in *,registry,*) ;; *) check_harbor=0 ;; esac
 fi
-for c in kubelet kubeadm kubectl containerd docker nerdctl; do
+for c in kubelet kubeadm kubectl containerd docker nerdctl podman; do
     if command -v "$c" >/dev/null; then
         printf 'RISE_BINARY=%s\n' "$c"
         if [ "$check_k8s" = 1 ] && { [ "$c" = kubelet ] || [ "$c" = kubeadm ]; }; then printf 'RISE_CONFLICT=已有K8s二进制:%s\n' "$c"; fi
     fi
 done
+managed_harbor=0
+if [ "$check_harbor" = 1 ]; then
+    if [ -f /etc/kubekey/rise/harbor-deployment-id ] || [ -f /etc/kubekey/rise/deployment-id ]; then
+        managed_harbor=1
+    elif systemctl cat harbor.service >/dev/null 2>&1 && ls /opt/harbor/*/harbor/prepare >/dev/null 2>&1; then
+        managed_harbor=1
+    fi
+fi
+if [ "$managed_harbor" = 1 ]; then
+    printf 'RISE_MANAGED_HARBOR=1\n'
+fi
 for s in kubelet containerd docker etcd harbor; do
     if [ "$s" = kubelet ] || [ "$s" = etcd ]; then [ "$check_k8s" = 1 ] || continue; fi
     if [ "$s" = docker ] || [ "$s" = harbor ]; then [ "$check_harbor" = 1 ] || continue; fi
-    if systemctl is-active --quiet "$s"; then printf 'RISE_CONFLICT=运行中的服务:%s\n' "$s"; fi
+    if systemctl is-active --quiet "$s"; then
+        if [ "$managed_harbor" = 1 ] && { [ "$s" = harbor ] || [ "$s" = docker ] || { [ "$s" = containerd ] && [ "$check_k8s" = 0 ]; }; }; then
+            printf 'RISE_INFO=检测到KubeKey受管Harbor已运行(%s)，部署时将自动复用\n' "$s"
+        else
+            printf 'RISE_CONFLICT=运行中的服务:%s\n' "$s"
+        fi
+    fi
 done
+_is_podman_only_cni_dir() {
+    local dir="$1" f base count=0
+    [ -d "$dir" ] || return 1
+    while IFS= read -r -d '' f; do
+        count=$((count + 1))
+        [ -f "$f" ] && [ ! -L "$f" ] || return 1
+        base="$(basename "$f")"
+        case "$base" in
+            *podman*.conf|*podman*.conflist) ;;
+            *) return 1 ;;
+        esac
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+    [ "$count" -gt 0 ]
+}
 if [ "$check_k8s" = 1 ]; then
-    for d in /etc/kubernetes /var/lib/etcd /etc/cni/net.d; do
+    for d in /etc/kubernetes /var/lib/etcd; do
         if [ -d "$d" ] && [ -n "$(ls -A "$d")" ]; then printf 'RISE_CONFLICT=已有配置或数据:%s\n' "$d"; fi
     done
+    cni_dir="${RISE_CNI_DIR:-/etc/cni/net.d}"
+    if [ -d "$cni_dir" ] && [ -n "$(ls -A "$cni_dir")" ]; then
+        if _is_podman_only_cni_dir "$cni_dir"; then
+            printf 'RISE_CONFLICT=预装Podman默认CNI:/etc/cni/net.d\n'
+        else
+            printf 'RISE_CONFLICT=已有配置或数据:/etc/cni/net.d\n'
+        fi
+    fi
     _detect_ipt_backend() {
         local cmd="$1" out=""
         if command -v "$cmd" >/dev/null 2>&1; then
@@ -94,7 +146,9 @@ if command -v ss >/dev/null; then
     fi
     if [ "${1:-0}" != 0 ] && [ "$check_harbor" = 1 ] && ss -H -lnt | awk '{print $4}' | grep -qE ":${1}$"; then
         proc="$(ss_proc "${1}" || true)"
-        if [ -n "$proc" ]; then
+        if [ "$managed_harbor" = 1 ]; then
+            printf 'RISE_INFO=检测到KubeKey受管Harbor已监听端口:%s(%s)，部署时将自动复用\n' "$1" "${proc:-harbor}"
+        elif [ -n "$proc" ]; then
             printf 'RISE_CONFLICT=仓库端口占用:%s(%s)\n' "$1" "$proc"
         else
             printf 'RISE_CONFLICT=仓库端口占用:%s\n' "$1"

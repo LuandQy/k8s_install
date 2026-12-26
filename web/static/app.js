@@ -21,7 +21,7 @@
   const BASIC_KEYS = [
     'CLUSTER_NAME', 'COMPONENTS', 'REGISTRY_MODE', 'EXTERNAL_REGISTRY_URL', 'REGISTRY_USERNAME',
     'REGISTRY_UPLOAD', 'REGISTRY_SKIP_TLS_VERIFY', 'HARBOR_DOMAIN', 'HARBOR_VIP', 'HARBOR_VRRP_ID',
-    'HARBOR_ADDRESS', 'HARBOR_CA', 'KUBE_VERSION', 'ARTIFACT_FILE', 'ENDPOINT_TYPE', 'ENDPOINT_ADDRESS', 'SSH_AUTH_MODE'
+    'HARBOR_ADDRESS', 'HARBOR_CA', 'KUBE_VERSION', 'ARTIFACT_FILE', 'ENDPOINT_TYPE', 'ENDPOINT_ADDRESS', 'SSH_AUTH_MODE', 'SSH_KEY'
   ];
   const EXT_REGISTRY_PANEL_KEYS = ['EXTERNAL_REGISTRY_URL', 'REGISTRY_USERNAME', 'REGISTRY_UPLOAD', 'REGISTRY_SKIP_TLS_VERIFY', 'HARBOR_ADDRESS', 'HARBOR_CA'];
   const PRECHECK_SERVICE_KEYS = ['NTP_MODE', 'NTP_NODE', 'NTP_SERVERS', 'NFS_MODE', 'NFS_NODE', 'NFS_SERVER', 'NFS_PATH', 'NFS_SUBDIRS', 'NFS_CSI_ENABLED'];
@@ -90,6 +90,27 @@
     if (text !== undefined && text !== null) node.textContent = String(text);
     if (className) node.className = className;
     return node;
+  }
+  async function copyTextToClipboard(text) {
+    const value = String(text == null ? '' : text);
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return;
+      } catch (e) { /* fall back to execCommand below */ }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } finally { ta.remove(); }
+    if (!ok) throw new Error('浏览器禁止了剪贴板写入，请手动选中复制');
   }
   function notice(message, type) {
     const area = $('notice');
@@ -616,41 +637,29 @@
     const sshField = map.get('SSH_AUTH_MODE') || {};
     const sshOptionSpec = {
       options: [
-        {value: 'bootstrap', label: '密钥认证 · 自动生成并分发公钥（默认）', help: optionHelp(sshField, 'bootstrap')},
-        {value: 'key', label: '密钥认证 · 使用控制端已有私钥', help: optionHelp(sshField, 'key')},
-        {value: 'password', label: '密码认证（password）', help: optionHelp(sshField, 'password')}
+        {value: 'bootstrap', label: '自动生成并分发 SSH 密钥免密 (bootstrap，默认)', help: optionHelp(sshField, 'bootstrap')},
+        {value: 'key', label: '使用已有 SSH 密钥免密 (key)', help: optionHelp(sshField, 'key')},
+        {value: 'password', label: '密码认证 (password)', help: optionHelp(sshField, 'password')}
       ],
       getCurrent: () => authMode()
     };
     holder.append(buildFieldLabel('SSH 认证方式', 'setting-SSH_AUTH_MODE', isSettingRequired('SSH_AUTH_MODE'), sshField.help || '', sshOptionSpec));
     const select = document.createElement('select'); select.id = 'setting-SSH_AUTH_MODE'; select.name = 'SSH_AUTH_MODE';
-    [['key', '密钥认证'], ['password', '密码认证']].forEach((pair) => { const option = el('option', pair[1]); option.value = pair[0]; select.append(option); });
-    const current = authMode();
-    select.value = current === 'password' ? 'password' : 'key';
-    holder.append(select);
-    const autoHolder = el('div', null, 'auto-key-field');
-    const autoLabel = el('label', null, 'checkbox-field');
-    const auto = document.createElement('input'); auto.type = 'checkbox'; auto.id = 'setting-SSH_AUTO_KEY';
-    auto.checked = current !== 'key';
-    const autoText = el('span', '自动在控制端生成默认 SSH 密钥对并分发至各节点（默认勾选）');
-    autoLabel.append(auto, autoText); autoHolder.append(autoLabel);
-    holder.append(autoHolder);
+    [
+      ['bootstrap', '自动生成并分发 SSH 密钥免密 (bootstrap，默认)'],
+      ['key', '使用已有 SSH 密钥免密 (key)'],
+      ['password', '密码认证 (password)']
+    ].forEach((pair) => { const option = el('option', pair[1]); option.value = pair[0]; select.append(option); });
     const sync = () => {
       const mode = authMode();
-      select.value = mode === 'password' ? 'password' : 'key';
-      auto.checked = mode !== 'key';
-      autoHolder.hidden = mode === 'password';
-      auto.disabled = mode === 'password';
+      select.value = (mode === 'key' || mode === 'password') ? mode : 'bootstrap';
     };
     select.addEventListener('change', () => {
-      state.config.settings.SSH_AUTH_MODE = select.value === 'password' ? 'password' : 'bootstrap';
-      changed(); sync(); renderNodes(); applyVisibility();
-    });
-    auto.addEventListener('change', () => {
-      state.config.settings.SSH_AUTH_MODE = auto.checked ? 'bootstrap' : 'key';
+      state.config.settings.SSH_AUTH_MODE = select.value;
       changed(); sync(); renderNodes(); applyVisibility();
     });
     sync();
+    holder.append(select);
     return holder;
   }
   function renderExternalRegistryPreview(previewHost) {
@@ -1076,8 +1085,11 @@
       $('env-preview-status').textContent = '生成失败：' + error.message;
     }
   }
+  function nodeIsNonRootSsh(node) {
+    return Boolean(node && node.connection === 'ssh' && node.user && node.user !== 'root');
+  }
   function nodeNeedsPassword(node) {
-    return Boolean(node && node.connection === 'ssh' && (authMode() === 'password' || authMode() === 'bootstrap'));
+    return Boolean(node && node.connection === 'ssh' && (authMode() === 'password' || authMode() === 'bootstrap' || nodeIsNonRootSsh(node)));
   }
   function nodePasswordRequired(node) {
     return Boolean(node && node.connection === 'ssh' && authMode() === 'password');
@@ -1219,7 +1231,13 @@
     if (!nodeNeedsPassword(node)) return el('span', 'local / key 免填', 'matrix-note');
     const input = document.createElement('input'); input.type = state.showPasswords ? 'text' : 'password';
     input.autocomplete = 'new-password'; input.spellcheck = false;
-    input.placeholder = nodePasswordRequired(node) ? '必填 SSH 密码' : '新机免密分发可填，已免密留空';
+    if (nodePasswordRequired(node)) {
+      input.placeholder = nodeIsNonRootSsh(node) ? '必填 SSH/sudo 密码' : '必填 SSH 密码';
+    } else if (authMode() === 'key') {
+      input.placeholder = '普通用户 sudo 提权密码（已免密可留空）';
+    } else {
+      input.placeholder = nodeIsNonRootSsh(node) ? '免密分发 / sudo 提权密码（均免密可留空）' : '新机免密分发可填，已免密留空';
+    }
     input.value = state.credentials.nodes.get(node) || '';
     input.addEventListener('input', () => state.credentials.nodes.set(node, input.value));
     return input;
@@ -1316,7 +1334,7 @@
     [
       ['主机名', '', false, true, ''],
       ['IP / 连接', '', false, true, ''],
-      ['SSH 密码', 'ssh-password-header', !showSshPassword, authMode() === 'password', 'bootstrap（自动密钥分发）模式下：已配通免密的主机可留空，仅新增未免密主机需填写初始密码；password 模式下全部 SSH 节点必填。'],
+      ['SSH / sudo 密码', 'ssh-password-header', !showSshPassword, authMode() === 'password', 'password 模式下全部 SSH 节点必填；bootstrap 模式下用于未免密主机分发密钥；key/bootstrap 模式下非 root 普通用户可填写 sudo 提权密码（无需修改 /etc/sudoers，已配 NOPASSWD 可留空）。'],
       ['Harbor 密码', 'harbor-password-header', !showHarborPassword, false, ''],
       ['角色', '', false, true, ''],
       ['存储与探测', '', false, false, ''],
@@ -1444,6 +1462,13 @@
         if (!field) return;
         metaGrid.append(fieldControl(field, node[field.key], 'node-' + index, (value) => {
           node[field.key] = value; changed();
+          if (k === 'user') {
+            passwordCell.replaceChildren(nodePasswordControl(node));
+            const anyPw = state.config.nodes.some((n) => nodeNeedsPassword(n));
+            const pwHeader = headRow.querySelector('.ssh-password-header');
+            if (pwHeader) pwHeader.hidden = !anyPw;
+            table.querySelectorAll('td.matrix-password').forEach((td) => { td.hidden = !anyPw; });
+          }
           applyVisibility();
         }, node));
       });
@@ -1582,12 +1607,19 @@
         if (hasIssue) {
           probeBox.append(el('span', '阻断/冲突：' + ((probed.conflicts && probed.conflicts.length) ? probed.conflicts.join('；') : (probed.error_summary || '接入失败'))));
         }
-        if (probed.cleanable_services && probed.cleanable_services.length) {
+        if ((probed.cleanable_services && probed.cleanable_services.length) || (probed.podman_installed && !(probed.conflicts_detail || []).some((d) => d.category === 'hard' && !/^节点标识重复/.test(d.text || '')))) {
           const actRow = el('div', null, 'probe-inline-actions');
-          const cleanBtn = el('button', '受控清理空闲运行时 (' + probed.cleanable_services.join(' + ') + ')', 'button danger compact cleanup-runtime-btn');
-          cleanBtn.type = 'button';
-          cleanBtn.addEventListener('click', () => triggerCleanupIdleRuntime(node.name, probed.cleanable_services, probeNodes));
-          actRow.append(cleanBtn);
+          if (probed.cleanable_services && probed.cleanable_services.length) {
+            const cleanBtn = el('button', formatCleanupButtonLabel(probed.cleanable_services), 'button danger compact cleanup-runtime-btn');
+            cleanBtn.type = 'button';
+            cleanBtn.addEventListener('click', () => triggerCleanupIdleRuntime(node.name, probed.cleanable_services, probeNodes));
+            actRow.append(cleanBtn);
+          } else if (probed.podman_installed) {
+            const podmanBtn = el('button', '卸载预装 Podman', 'button secondary compact cleanup-runtime-btn');
+            podmanBtn.type = 'button';
+            podmanBtn.addEventListener('click', () => triggerCleanupIdleRuntime(node.name, ['podman'], probeNodes));
+            actRow.append(podmanBtn);
+          }
           probeBox.append(actRow);
         }
         sections.append(probeBox);
@@ -1736,22 +1768,96 @@
     const passedCount = nodes.filter((n) => n.status === 'passed').length;
     const conflictCount = nodes.filter((n) => n.conflicts && n.conflicts.length).length;
     const failedCount = nodes.filter((n) => n.status === 'failed').length;
+    const globalErrors = (response && Array.isArray(response.global_errors)) ? response.global_errors : [];
     const headSummary = el('div', null, 'probe-summary-head');
     headSummary.append(
-      el('strong', '节点探测完成：' + passedCount + '/' + nodes.length + ' 通过' + (conflictCount ? (' · ' + conflictCount + ' 个有冲突') : '') + (failedCount ? (' · ' + failedCount + ' 个失败') : '')),
+      el('strong', '节点探测完成：' + passedCount + '/' + nodes.length + ' 通过' + (conflictCount ? (' · ' + conflictCount + ' 个有冲突') : '') + (failedCount ? (' · ' + failedCount + ' 个失败') : '') + (globalErrors.length ? (' · ' + globalErrors.length + ' 项跨节点阻断') : '')),
       el('span', '状态已同步至下方各节点「存储与探测」列', 'small-label')
     );
     const hasRec = nodes.some((n) => n.status !== 'failed' && n.recommended_data_mode);
-    if (hasRec) {
+    const hasResidualConflicts = nodes.some((n) => n.status !== 'failed' && (
+      n.managed_harbor || (n.conflicts || []).some((c) =>
+        /^(已有配置或数据:|已有K8s二进制:|运行中的服务:(kubelet|etcd|harbor)|仓库端口占用:|端口占用:)/.test(c)
+      )
+    ));
+    if (hasRec || hasResidualConflicts) {
       const actionsBar = el('div', null, 'probe-actions-bar');
-      const applyRecBtn = el('button', '一键采纳推荐存储策略', 'button secondary compact');
-      applyRecBtn.id = 'apply-recommended-storage';
-      applyRecBtn.type = 'button';
-      applyRecBtn.addEventListener('click', applyRecommendedStorage);
-      actionsBar.append(applyRecBtn);
+      if (hasRec) {
+        const applyRecBtn = el('button', '一键采纳推荐存储策略', 'button secondary compact');
+        applyRecBtn.id = 'apply-recommended-storage';
+        applyRecBtn.type = 'button';
+        applyRecBtn.addEventListener('click', applyRecommendedStorage);
+        actionsBar.append(applyRecBtn);
+      }
+      if (hasResidualConflicts && state.capability) {
+        const forceResetBtn = el('button', '强制全量清场 (reset --all)', 'button danger compact');
+        forceResetBtn.id = 'probe-reset-nodes-stateless';
+        forceResetBtn.type = 'button';
+        forceResetBtn.addEventListener('click', triggerStatelessResetNodes);
+        actionsBar.append(forceResetBtn);
+      }
       headSummary.append(actionsBar);
     }
     host.append(headSummary);
+    if (globalErrors.length) {
+      const globalBox = el('div', null, 'inline-probe-box has-issue');
+      globalBox.id = 'probe-global-errors';
+      globalBox.append(el('strong', '✗ 跨节点全局阻断（克隆机/身份重复）：' + globalErrors.length + ' 项'));
+      globalErrors.forEach((err) => {
+        const msg = (err && typeof err === 'object')
+          ? (err.message || ((err.field ? err.field + ' 重复' : '') + (Array.isArray(err.nodes) && err.nodes.length ? '：' + err.nodes.join('、') : '')))
+          : String(err || '');
+        if (msg) globalBox.append(el('span', '✗ ' + msg));
+      });
+      globalBox.append(el('span', '修复建议：在冲突节点执行 sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup 重建 machine-id；若 product_uuid 重复请在虚拟化平台重新生成唯一 BIOS UUID 后重新探测。'));
+      host.append(globalBox);
+    }
+    const podmanConflictNodes = nodes.filter((n) => n.status !== 'failed' && Array.isArray(n.cleanable_services) && n.cleanable_services.includes('podman')).map((n) => n.name);
+    const podmanInstalledNodes = nodes.filter((n) => n.status !== 'failed' && n.podman_installed && !(n.conflicts_detail || []).some((d) => d.category === 'hard' && !/^节点标识重复/.test(d.text || ''))).map((n) => n.name);
+    const podmanTargetNodes = Array.from(new Set(podmanConflictNodes.concat(podmanInstalledNodes)));
+    const midDupNodes = computeDuplicateMachineIdTargets(nodes, globalErrors);
+    if (podmanTargetNodes.length || midDupNodes.length) {
+      const remBox = el('div', null, 'inline-probe-box' + ((podmanConflictNodes.length || midDupNodes.length) ? ' has-issue' : ''));
+      remBox.id = 'probe-remediation-box';
+      remBox.append(el('strong', '节点预清理选项（勾选后点击下方按钮统一执行，需集群名二次确认）：'));
+      const optList = el('div', null, 'probe-remediation-options');
+      let podmanCheck = null;
+      if (podmanTargetNodes.length) {
+        const lbl = document.createElement('label');
+        lbl.className = 'checkbox-row';
+        podmanCheck = document.createElement('input');
+        podmanCheck.type = 'checkbox';
+        podmanCheck.id = 'remediate-uninstall-podman';
+        podmanCheck.checked = podmanConflictNodes.length > 0;
+        lbl.append(podmanCheck, document.createTextNode(' 卸载预装 Podman 并清理 /etc/cni/net.d 默认配置（目标节点：' + podmanTargetNodes.join('、') + '）'));
+        optList.append(lbl);
+      }
+      let midCheck = null;
+      if (midDupNodes.length) {
+        const lbl = document.createElement('label');
+        lbl.className = 'checkbox-row';
+        midCheck = document.createElement('input');
+        midCheck.type = 'checkbox';
+        midCheck.id = 'remediate-reset-machine-id';
+        midCheck.checked = true;
+        lbl.append(midCheck, document.createTextNode(' 清除并重建重复 machine-id（将保留每组首个节点，重建：' + midDupNodes.join('、') + '；不影响 BIOS product_uuid）'));
+        optList.append(lbl);
+      }
+      remBox.append(optList);
+      const actRow = el('div', null, 'probe-inline-actions');
+      const runBtn = el('button', '执行选中预清理并复查', 'button danger compact');
+      runBtn.id = 'run-probe-remediation';
+      runBtn.type = 'button';
+      runBtn.addEventListener('click', () => triggerBatchRemediation({
+        uninstallPodman: Boolean(podmanCheck && podmanCheck.checked),
+        podmanNodes: podmanTargetNodes,
+        resetMachineId: Boolean(midCheck && midCheck.checked),
+        machineIdNodes: midDupNodes,
+      }));
+      actRow.append(runBtn);
+      remBox.append(actRow);
+      host.append(remBox);
+    }
     const extProbe = response && response.external_registry;
     if (extProbe) {
       const extOk = extProbe.status === 'passed';
@@ -1779,7 +1885,7 @@
       host.append(vipBox);
     }
     const details = el('details', null, 'probe-table-details');
-    details.open = conflictCount > 0 || failedCount > 0 || nodes.some((n) => n.capacity_warnings && n.capacity_warnings.length);
+    details.open = conflictCount > 0 || failedCount > 0 || globalErrors.length > 0 || nodes.some((n) => n.capacity_warnings && n.capacity_warnings.length);
     details.append(el('summary', details.open ? '收起完整探测对比表' : '查看全部节点完整探测对比表'));
     const table = el('table', null, 'probe-table');
     const head = document.createElement('thead');
@@ -1812,7 +1918,7 @@
       (item.auto_fixed || []).forEach((msg) => detailCell.append(el('span', '✓ ' + msg, 'probe-auto-fixed')));
       (item.capacity_warnings || []).forEach((warn) => detailCell.append(el('span', '容量：' + warn, 'probe-capacity-warn')));
       if (item.cleanable_services && item.cleanable_services.length) {
-        const cleanBtn = el('button', '受控清理空闲运行时 (' + item.cleanable_services.join('+') + ')', 'button danger compact cleanup-runtime-btn');
+        const cleanBtn = el('button', formatCleanupButtonLabel(item.cleanable_services), 'button danger compact cleanup-runtime-btn');
         cleanBtn.type = 'button';
         cleanBtn.addEventListener('click', () => triggerCleanupIdleRuntime(item.name, item.cleanable_services, probeNodes));
         const actRow = el('div', null, 'probe-inline-actions');
@@ -1877,9 +1983,10 @@
       renderNodes();
       const failedCount = (response.nodes || []).filter((n) => n.status === 'failed').length;
       const conflictCount = (response.nodes || []).filter((n) => n.conflicts && n.conflicts.length).length;
+      const globalErrorCount = Array.isArray(response.global_errors) ? response.global_errors.length : 0;
       const extFailed = Boolean(response.external_registry && response.external_registry.status !== 'passed');
       const vipFailedCount = (response.vips || []).filter((v) => v.status !== 'passed').length;
-      if (!failedCount && !conflictCount && !extFailed && !vipFailedCount) {
+      if (!failedCount && !conflictCount && !globalErrorCount && !extFailed && !vipFailedCount) {
         const extras = [];
         if (response.external_registry) extras.push('外部仓库连通通过');
         if (response.vips && response.vips.length) extras.push('VIP 探测空闲');
@@ -1889,6 +1996,7 @@
         const issues = [];
         if (failedCount) issues.push(failedCount + ' 个节点接入失败');
         if (conflictCount) issues.push(conflictCount + ' 个节点存在冲突');
+        if (globalErrorCount) issues.push(globalErrorCount + ' 项跨节点阻断（如克隆机身份重复）');
         if (extFailed) issues.push('外部仓库探测失败');
         if (vipFailedCount) issues.push(vipFailedCount + ' 个 VIP 存在冲突或无效');
         notice('前置探测发现问题：' + issues.join('，') + (synced > 0 ? '（已自动校准实测架构/系统包）；' : '；') + '请查看上方探测详情。', 'error');
@@ -2461,7 +2569,9 @@
   }
   async function triggerResetCluster(cluster, forceAll) {
     if (!state.capability || !cluster) return;
-    const sshNodes = cluster.ssh_auth_mode === 'password' ? (cluster.nodes || []) : [];
+    const sshNodes = cluster.ssh_auth_mode === 'password'
+      ? (cluster.nodes || [])
+      : (cluster.nodes || []).filter((n) => (n.connection || 'ssh') === 'ssh' && n.user && n.user !== 'root');
     const isStandaloneHarbor = cluster.components === 'harbor';
     const forceResetAll = Boolean(forceAll || isStandaloneHarbor || !cluster.resettable);
     const nodesSummary = (cluster.nodes || []).map((n) => n.name + '(' + n.internal_address + ')').join('、');
@@ -2535,7 +2645,9 @@
     if (!state.capability || !cluster) return;
     const isExtAuth = cluster.registry_mode === 'external-registry' && Boolean(String(cluster.registry_username || '').trim());
     const needHarbor = (cluster.components !== 'k8s' && !isExternalRegistryMode(cluster.registry_mode)) || isExtAuth;
-    const sshNodes = cluster.ssh_auth_mode === 'password' ? (cluster.nodes || []) : [];
+    const sshNodes = cluster.ssh_auth_mode === 'password'
+      ? (cluster.nodes || [])
+      : (cluster.nodes || []).filter((n) => (n.connection || 'ssh') === 'ssh' && n.user && n.user !== 'root');
     const confirmed = await openDestructiveDialog({
       mode: 'redeploy',
       title: '确认重新部署 K8s (redeploy)',
@@ -2588,23 +2700,122 @@
       notice('提交重新部署失败：' + error.message, 'error');
     } finally { setBusy(false); }
   }
+  function formatCleanupButtonLabel(services) {
+    const list = Array.isArray(services) ? services : [];
+    if (list.includes('harbor')) return '清理本工具残留 Harbor/Docker (' + list.join(' + ') + ')';
+    if (list.length === 1 && list[0] === 'podman') return '卸载 Podman 并清理默认 CNI';
+    if (list.includes('podman')) return '受控清理运行时 / 卸载 Podman (' + list.join(' + ') + ')';
+    return '受控清理空闲运行时 (' + list.join(' + ') + ')';
+  }
+  function computeDuplicateMachineIdTargets(nodes, globalErrors) {
+    const hasMidDup = (globalErrors || []).some((e) => e && e.code === 'duplicate_node_identity' && e.field === 'machine_id');
+    if (!hasMidDup) return [];
+    const groups = new Map();
+    (nodes || []).forEach((n) => {
+      if (!n || !n.name || n.status === 'failed') return;
+      const mid = String(n.machine_id || '').trim();
+      if (!mid) return;
+      if (!groups.has(mid)) groups.set(mid, []);
+      groups.get(mid).push(n.name);
+    });
+    const targets = [];
+    groups.forEach((names) => {
+      if (names.length > 1) {
+        names.slice(1).forEach((name) => {
+          if (targets.indexOf(name) < 0) targets.push(name);
+        });
+      }
+    });
+    if (!targets.length) {
+      const err = (globalErrors || []).find((e) => e && e.code === 'duplicate_node_identity' && e.field === 'machine_id');
+      if (err && Array.isArray(err.nodes) && err.nodes.length > 1) {
+        return err.nodes.slice(1);
+      }
+    }
+    return targets;
+  }
+  async function triggerBatchRemediation(opts) {
+    if (!state.capability) return;
+    const doPodman = Boolean(opts && opts.uninstallPodman && opts.podmanNodes && opts.podmanNodes.length);
+    const doMid = Boolean(opts && opts.resetMachineId && opts.machineIdNodes && opts.machineIdNodes.length);
+    if (!doPodman && !doMid) {
+      notice('请至少勾选一项预清理操作后再执行。', 'error');
+      return;
+    }
+    const cfg = pruneConfig();
+    const creds = collectCredentials();
+    const clusterName = (cfg && cfg.settings && cfg.settings.CLUSTER_NAME) || '';
+    if (!clusterName) { notice('请先填写集群名称后再执行受控预清理。', 'error'); return; }
+    const items = [];
+    if (doPodman) {
+      items.push('卸载预装 Podman 并清理 /etc/cni/net.d/*podman*.conf*：' + opts.podmanNodes.join('、'));
+    }
+    if (doMid) {
+      items.push('清除并重建重复 /etc/machine-id（及 dbus machine-id）：' + opts.machineIdNodes.join('、'));
+      items.push('提示：若节点使用基于 DUID 的 DHCP，重建 machine-id 可能影响后续续租 IP；BIOS product_uuid 重复仍需在虚拟化平台修改。');
+    }
+    items.push('保护边界：若后端核查发现节点存在 /etc/kubernetes、/var/lib/etcd、非 Podman CNI 或运行中 kubelet/etcd/harbor 将自动拒绝。');
+    const confirmed = await openDestructiveDialog({
+      mode: 'format',
+      title: '确认执行节点预清理',
+      warning: '说明：以下操作仅针对尚未部署 K8s/etcd/Harbor 的预检冲突节点，执行完成后将自动重新探测。',
+      items: items,
+      clusterName: clusterName,
+      submitText: '确认执行预清理',
+      buttonStyle: 'danger'
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const doneParts = [];
+      if (doPodman) {
+        for (const nodeName of opts.podmanNodes) {
+          await api('/api/execution/cleanup-node-conflicts', 'POST', {
+            config: cfg,
+            credentials: creds,
+            node_name: nodeName,
+            services: ['podman'],
+            confirm_cluster: confirmed.confirm_cluster
+          }, 120000);
+        }
+        doneParts.push('已卸载 Podman 并清理默认 CNI（' + opts.podmanNodes.join('、') + '）');
+      }
+      if (doMid) {
+        await api('/api/execution/reset-machine-id', 'POST', {
+          config: cfg,
+          credentials: creds,
+          nodes: opts.machineIdNodes,
+          confirm_cluster: confirmed.confirm_cluster
+        }, 120000);
+        doneParts.push('已重建 machine-id（' + opts.machineIdNodes.join('、') + '）');
+      }
+      notice(doneParts.join('；') + '；正在复查节点状态…', 'success');
+      await probeNodes();
+    } catch (error) {
+      notice('节点预清理失败：' + error.message, 'error');
+    } finally { setBusy(false); }
+  }
   async function triggerCleanupIdleRuntime(nodeName, services, refreshFn, customCfg, customCreds) {
     if (!state.capability || !services || !services.length) return;
     const cfg = customCfg || pruneConfig();
     const creds = customCreds || collectCredentials();
     const clusterName = (cfg && cfg.settings && cfg.settings.CLUSTER_NAME) || '';
     if (!clusterName) { notice('请先填写集群名称后再执行受控清理。', 'error'); return; }
+    const hasPodman = services.includes('podman');
+    const hasHarbor = services.includes('harbor');
+    const otherServices = services.filter((s) => s !== 'podman' && s !== 'harbor');
+    const dialogItems = ['目标节点：' + nodeName];
+    if (hasHarbor) dialogItems.push('将停止并清理本工具上次残留的受管 Harbor 与 Docker/containerd 运行目录（保留 /data 挂载与 fstab）');
+    if (otherServices.length) dialogItems.push('将停止并禁用空闲运行时：' + otherServices.join('、'));
+    if (hasPodman) dialogItems.push('将停止并卸载预装 Podman，并清理 /etc/cni/net.d/*podman*.conf* 默认配置');
+    dialogItems.push('保护边界：绝不清理非受管 Harbor、已有 K8s 控制面、etcd 数据或非 Podman CNI 配置。');
     const confirmed = await openDestructiveDialog({
       mode: 'format',
-      title: '确认受控清理空闲运行时',
-      warning: '说明：仅停止并禁用节点上无 K8s/etcd/Harbor 业务数据的空闲容器运行时服务；若后端核查发现任何 /etc/kubernetes、/var/lib/etcd 或 Harbor 阻断将自动拒绝。',
-      items: [
-        '目标节点：' + nodeName,
-        '将停止并禁用服务：' + services.join('、'),
-        '保护边界：绝不清理已有 K8s 控制面、etcd 数据、Harbor 仓库数据或端口占用。'
-      ],
+      title: hasHarbor ? '确认清理本工具残留 Harbor' : (hasPodman && !otherServices.length ? '确认卸载预装 Podman' : '确认受控清理空闲运行时'),
+      warning: '说明：仅处理节点上无 K8s/etcd 业务数据的空闲容器运行时、预装 Podman 或本工具受管 Harbor 残留；若后端核查发现任何硬性阻断将自动拒绝。',
+      items: dialogItems,
       clusterName: clusterName,
-      submitText: '确认清理空闲运行时',
+      submitText: hasHarbor ? '确认清理残留 Harbor' : (hasPodman && !otherServices.length ? '确认卸载 Podman' : '确认清理'),
       buttonStyle: 'danger'
     });
     if (!confirmed) return;
@@ -2617,10 +2828,10 @@
         services: services,
         confirm_cluster: confirmed.confirm_cluster
       }, 120000);
-      notice('节点 ' + nodeName + ' 空闲运行时（' + services.join('、') + '）已清理；正在复查节点状态…', 'success');
+      notice('节点 ' + nodeName + ' 受控清理（' + services.join('、') + '）已完成；正在复查节点状态…', 'success');
       if (typeof refreshFn === 'function') await refreshFn();
     } catch (error) {
-      notice('受控清理空闲运行时失败：' + error.message, 'error');
+      notice('受控清理失败：' + error.message, 'error');
     } finally { setBusy(false); }
   }
   function syncExpandDeviceField() {
@@ -2717,7 +2928,7 @@
         (item.capacity_warnings || []).forEach((w) => box.append(el('span', '容量提示：' + w, 'probe-capacity-warn')));
         if (hasIssue) box.append(el('span', '阻断/冲突：' + ((item.conflicts && item.conflicts.length) ? item.conflicts.join('；') : (item.error_summary || '探测失败'))));
         if (item.cleanable_services && item.cleanable_services.length) {
-          const cleanBtn = el('button', '受控清理空闲运行时 (' + item.cleanable_services.join(' + ') + ')', 'button danger compact cleanup-runtime-btn');
+          const cleanBtn = el('button', formatCleanupButtonLabel(item.cleanable_services), 'button danger compact cleanup-runtime-btn');
           cleanBtn.type = 'button';
           cleanBtn.addEventListener('click', () => triggerCleanupIdleRuntime(req.name, item.cleanable_services, probeExpandWorker, req.cfg, req.creds));
           const actRow = el('div', null, 'probe-inline-actions');
@@ -2826,14 +3037,38 @@
     if ($('clusters-download-ledger')) $('clusters-download-ledger').disabled = state.busy || !state.capability;
     if ($('clusters-view-ledger-html')) $('clusters-view-ledger-html').disabled = state.busy || !state.capability;
     if ($('clear-recovery')) $('clear-recovery').disabled = state.busy || !state.capability || activeJob;
-    const jobRecoverable = Boolean(state.job && ['failed', 'stopped', 'interrupted'].indexOf(state.job.state) >= 0);
-    const resumable = Boolean(jobRecoverable && ['add-workers', 'reset', 'redeploy'].indexOf(state.job.stage) < 0);
+    const resumeTarget = findResumableJob();
+    const jobRecoverable = Boolean(resumeTarget || (state.job && ['failed', 'stopped', 'interrupted'].indexOf(state.job.state) >= 0));
+    const resumable = Boolean(resumeTarget);
     const useCurrentResumeConfig = !($('resume-use-current-config') && !$('resume-use-current-config').checked);
     const resumeConfigReady = !useCurrentResumeConfig || (masterValid() && harborRoleValid());
+    const resumeReasons = [];
+    if (Boolean(state.capability && state.capability.recovery_required)) resumeReasons.push('上次执行器异常中断，请先点击顶部「解除恢复锁」');
+    if (!resumeConfigReady) resumeReasons.push('当前表单节点拓扑校验未通过（Master 须为奇数且与仓库角色匹配），请先修正或取消勾选「使用当前表单配置续跑」');
+    if (activeJob) resumeReasons.push('当前已有任务运行中，请等待结束或先停止');
     if ($('resume-use-current-config')) $('resume-use-current-config').disabled = state.busy || !state.capability || activeJob || !resumable;
     if ($('resume-from-step')) $('resume-from-step').disabled = state.busy || !state.capability || activeJob || !resumable;
-    if ($('resume-job')) $('resume-job').disabled = state.busy || !state.capability || Boolean(state.capability && state.capability.recovery_required) || !resumeConfigReady || activeJob || !resumable;
-    if ($('clear-claim')) $('clear-claim').disabled = state.busy || !state.capability || activeJob || !jobRecoverable || !state.job.cluster_name;
+    if ($('resume-job')) {
+      $('resume-job').disabled = state.busy || !state.capability || Boolean(state.capability && state.capability.recovery_required) || !resumeConfigReady || activeJob || !resumable;
+      $('resume-job').title = resumeReasons.join('；');
+    }
+    const clearTarget = resumeTarget || state.job;
+    if ($('clear-claim')) {
+      $('clear-claim').disabled = state.busy || !state.capability || activeJob || !jobRecoverable || !(clearTarget && clearTarget.cluster_name);
+      $('clear-claim').title = activeJob ? '当前已有任务运行中' : '仅当尚未安装 Harbor/K8s 组件时可清理占位；已进入安装阶段请改用「强制全量清场 (reset --all)」';
+    }
+    if ($('reset-nodes-stateless')) {
+      $('reset-nodes-stateless').disabled = state.busy || !state.capability || activeJob || !(state.config && state.config.nodes && state.config.nodes.length);
+    }
+    if ($('job-recovery-reason')) {
+      if (resumable && resumeReasons.length) {
+        $('job-recovery-reason').textContent = '当前续跑按钮已锁定：' + resumeReasons.join('；') + '。';
+        $('job-recovery-reason').hidden = false;
+      } else {
+        $('job-recovery-reason').textContent = '';
+        $('job-recovery-reason').hidden = true;
+      }
+    }
 
     if ($('add-node')) $('add-node').disabled = state.busy || !state.config || state.config.nodes.length >= 32;
     if ($('preset-single')) $('preset-single').disabled = state.busy;
@@ -2852,6 +3087,13 @@
     const item = state.suggestions && state.suggestions.artifact_file;
     return item && typeof item.value === 'string' ? item.value : '';
   }
+  function findResumableJob(preferClusterName) {
+    const targetCluster = preferClusterName
+      || (state.job && state.job.cluster_name)
+      || (state.config && state.config.settings && state.config.settings.CLUSTER_NAME)
+      || '';
+    return logic.findResumableJob(state.jobs, preferClusterName ? null : state.job, targetCluster);
+  }
   async function startDeployDirect() {
     return submitStage('all');
   }
@@ -2863,6 +3105,19 @@
     const labels = {all: '一键全量安装', prepare: '前置检查与免密', harbor: '部署仓库 (Harbor)', k8s: '部署集群 (K8s)'};
     if (stage === 'harbor' && !harborEnabled()) { notice('Harbor 未启用，不能执行 Harbor 阶段。', 'error'); return; }
     if (stage === 'k8s' && state.config.settings.COMPONENTS === 'harbor') { notice('组件范围仅为 Harbor，不能执行 K8s 阶段。', 'error'); return; }
+    const curCluster = (state.config && state.config.settings && state.config.settings.CLUSTER_NAME) || '';
+    const existingFailed = curCluster ? findResumableJob(curCluster) : null;
+    if (existingFailed) {
+      let autoFrom = '';
+      if (stage === 'prepare') autoFrom = 'prepare';
+      else if (stage === 'harbor') autoFrom = existingFailed.prepare_succeeded ? 'harbor-install' : 'prepare';
+      else if (stage === 'k8s') autoFrom = existingFailed.prepare_succeeded ? 'k8s-install' : 'prepare';
+      return resumeCurrentJob({
+        targetJob: existingFailed,
+        overrideFromStep: autoFrom,
+        overrideUseCurrent: true,
+      });
+    }
     if (stage !== 'prepare') {
       if (registryMode() === 'external-registry') {
         const parsedExt = logic.parseExternalRegistryUrl(state.config.settings.EXTERNAL_REGISTRY_URL || '');
@@ -3122,11 +3377,6 @@
     const head = el('div', null, 'troubleshoot-head');
     const titleWrap = el('div', null, 'troubleshoot-title-wrap');
     titleWrap.append(el('strong', guide.title), el('span', '阶段：' + guide.stageLabel, 'status-chip invalid'));
-    if (guide.matchedSignals.length) {
-      const sigRow = el('div', null, 'troubleshoot-signals');
-      guide.matchedSignals.forEach((sig) => sigRow.append(el('span', sig, 'troubleshoot-signal')));
-      titleWrap.append(sigRow);
-    }
     const quickBtn = el('button', '仅看异常与阶段', 'button quiet compact');
     quickBtn.type = 'button';
     quickBtn.addEventListener('click', () => {
@@ -3137,21 +3387,130 @@
     });
     head.append(titleWrap, quickBtn);
 
-    const grid = el('div', null, 'troubleshoot-grid');
-    const leftCol = el('div', null, 'troubleshoot-col');
-    leftCol.append(el('strong', '针对性排查建议', 'troubleshoot-col-title'));
-    const sugList = el('ul', null, 'troubleshoot-list');
-    guide.suggestions.forEach((txt) => sugList.append(el('li', txt)));
-    leftCol.append(sugList);
-
-    const rightCol = el('div', null, 'troubleshoot-col');
-    rightCol.append(el('strong', '恢复路径指引', 'troubleshoot-col-title'));
-    const recList = el('ul', null, 'troubleshoot-list');
-    guide.recoverySteps.forEach((txt) => recList.append(el('li', txt)));
-    rightCol.append(recList);
-
-    grid.append(leftCol, rightCol);
-    host.append(head, grid);
+    const children = [head];
+    const directBox = el('div', null, 'troubleshoot-direct');
+    directBox.append(el('strong', '直接报错原因与日志定位', 'troubleshoot-col-title'));
+    if (guide.directErrors && guide.directErrors.length) {
+      const errList = el('ul', null, 'troubleshoot-error-lines');
+      guide.directErrors.forEach((line) => errList.append(el('li', line)));
+      directBox.append(errList);
+    } else {
+      directBox.append(el('div', '请点击右上角「仅看异常与阶段」或复制下方日志命令查看详细报错。', 'small-label'));
+    }
+    if (guide.directHints && guide.directHints.length) {
+      guide.directHints.forEach((hint) => directBox.append(el('div', '修复提示：' + hint, 'troubleshoot-hint-line')));
+    }
+    if (guide.inspectCommand) {
+      const cmdRow = el('div', null, 'troubleshoot-cmd-row');
+      cmdRow.append(el('span', '查看完整日志：', 'small-label'), el('code', guide.inspectCommand, 'cli-takeover-cmd'));
+      const copyCmdBtn = el('button', '复制查看命令', 'button secondary compact');
+      copyCmdBtn.type = 'button';
+      copyCmdBtn.addEventListener('click', async () => {
+        try {
+          await copyTextToClipboard(guide.inspectCommand);
+          notice('已复制日志查看命令到剪贴板。', 'success');
+        } catch (error) {
+          notice('复制命令失败：' + error.message, 'error');
+        }
+      });
+      cmdRow.append(copyCmdBtn);
+      if (guide.inspectPath && state.capability) {
+        const viewLogBtn = el('button', '展开完整日志 (120行)', 'button primary compact');
+        viewLogBtn.type = 'button';
+        const autoSummaryBox = el('div', null, 'inline-probe-box has-issue');
+        autoSummaryBox.hidden = true;
+        const logViewer = el('div', null, 'inline-probe-box');
+        logViewer.hidden = true;
+        const cacheKey = (state.job && state.job.id ? state.job.id : '') + ':' + guide.inspectPath;
+        const renderLogSummary = (res) => {
+          const files = Array.isArray(res && res.files) ? res.files : [];
+          const picked = files.find((f) => f && f.summary) || files[0];
+          if (picked && picked.summary) {
+            autoSummaryBox.replaceChildren();
+            autoSummaryBox.append(el('strong', '最后报错日志摘要（' + picked.name + '）：'));
+            const pre = el('pre', picked.summary, 'log-output');
+            pre.style.maxHeight = '220px';
+            pre.style.overflow = 'auto';
+            autoSummaryBox.append(pre);
+            autoSummaryBox.hidden = false;
+          } else if (guide.fallbackTailLines && guide.fallbackTailLines.length) {
+            autoSummaryBox.replaceChildren();
+            autoSummaryBox.append(el('strong', '主日志最后关键输出（已自动过滤 SSH Banner）：'));
+            const pre = el('pre', guide.fallbackTailLines.join('\n'), 'log-output');
+            pre.style.maxHeight = '220px';
+            pre.style.overflow = 'auto';
+            autoSummaryBox.append(pre);
+            autoSummaryBox.hidden = false;
+          }
+        };
+        const renderFullLogs = (res) => {
+          logViewer.replaceChildren();
+          const files = Array.isArray(res && res.files) ? res.files : [];
+          if (!files.length) {
+            if (guide.fallbackTailLines && guide.fallbackTailLines.length) {
+              logViewer.append(el('strong', '无独立子日志文件，以下为主日志末尾输出：'));
+              const pre = el('pre', guide.fallbackTailLines.join('\n'), 'log-output');
+              pre.style.maxHeight = '260px';
+              pre.style.overflow = 'auto';
+              logViewer.append(pre);
+            } else {
+              logViewer.append(el('span', '该目录下暂无 .log 文件：' + (res && res.path || guide.inspectPath)));
+            }
+          } else {
+            files.forEach((f) => {
+              logViewer.append(el('strong', f.name + '（' + f.size + ' 字节，最近 120 行）'));
+              const pre = el('pre', f.content || '(空文件)', 'log-output');
+              pre.style.maxHeight = '260px';
+              pre.style.overflow = 'auto';
+              logViewer.append(pre);
+            });
+          }
+        };
+        state.inspectLogCache = state.inspectLogCache || {};
+        if (state.inspectLogCache[cacheKey]) {
+          renderLogSummary(state.inspectLogCache[cacheKey]);
+        } else if (state.job && state.job.state === 'failed') {
+          state.inspectLogCache[cacheKey] = { loading: true };
+          api('/api/execution/inspect-log', 'POST', { path: guide.inspectPath, lines: 120 }, 15000)
+            .then((res) => {
+              state.inspectLogCache[cacheKey] = res;
+              renderLogSummary(res);
+            })
+            .catch(() => { delete state.inspectLogCache[cacheKey]; });
+        }
+        viewLogBtn.addEventListener('click', async () => {
+          if (!logViewer.hidden) {
+            logViewer.hidden = true;
+            viewLogBtn.textContent = '展开完整日志 (120行)';
+            return;
+          }
+          viewLogBtn.disabled = true;
+          viewLogBtn.textContent = '读取中…';
+          try {
+            const cached = state.inspectLogCache[cacheKey];
+            const res = (cached && !cached.loading)
+              ? cached
+              : await api('/api/execution/inspect-log', 'POST', { path: guide.inspectPath, lines: 120 }, 15000);
+            state.inspectLogCache[cacheKey] = res;
+            renderLogSummary(res);
+            renderFullLogs(res);
+            logViewer.hidden = false;
+            viewLogBtn.textContent = '收起完整日志';
+          } catch (error) {
+            notice('在线读取日志失败：' + error.message, 'error');
+            viewLogBtn.textContent = '展开完整日志 (120行)';
+          } finally {
+            viewLogBtn.disabled = false;
+          }
+        });
+        cmdRow.append(viewLogBtn);
+        directBox.append(autoSummaryBox, cmdRow, logViewer);
+      } else {
+        directBox.append(cmdRow);
+      }
+    }
+    children.push(directBox);
+    host.append.apply(host, children);
   }
   async function refreshJobs() {
     if (!state.capability) return;
@@ -3211,17 +3570,18 @@
       $('job-summary').textContent = 'ID：' + state.job.id + ' · 创建：' + state.job.created_at + ' · ' + (state.job.message || '') + locSuffix;
       const recBox = $('job-recovery-actions');
       if (recBox) {
-        const resumable = ['failed', 'stopped', 'interrupted'].indexOf(state.job.state) >= 0 && ['add-workers', 'reset', 'redeploy'].indexOf(state.job.stage) < 0;
+        const resumeTarget = findResumableJob();
+        const resumable = Boolean(resumeTarget);
         recBox.hidden = !resumable;
         const fromSel = $('resume-from-step');
         if (fromSel && resumable) {
-          if (state.resumeJobId !== state.job.id || !fromSel.options.length) {
-            state.resumeJobId = state.job.id;
+          if (state.resumeJobId !== resumeTarget.id || !fromSel.options.length) {
+            state.resumeJobId = resumeTarget.id;
             fromSel.replaceChildren();
             const autoOpt = el('option', '自动从首个未完成阶段继续');
             autoOpt.value = '';
             fromSel.append(autoOpt);
-            const stagesMap = state.job.workflow_stages || {};
+            const stagesMap = resumeTarget.workflow_stages || {};
             RESUMABLE_STEPS.forEach((pair) => {
               const st = stagesMap[pair[0]];
               const suffix = st ? (' [' + st + ']') : '';
@@ -3229,7 +3589,7 @@
               opt.value = pair[0];
               fromSel.append(opt);
             });
-            const defStep = state.job.failed_stage || '';
+            const defStep = resumeTarget.failed_stage || '';
             if (defStep) fromSel.value = defStep;
           }
         }
@@ -3241,13 +3601,14 @@
   }
   function updateResumeCliHint() {
     const cmdEl = $('job-cli-cmd');
-    if (!cmdEl || !state.job) return;
-    if (!state.job.config_path) { cmdEl.textContent = ''; return; }
+    const resumeTarget = findResumableJob();
+    if (!cmdEl || !resumeTarget) return;
+    if (!resumeTarget.config_path) { cmdEl.textContent = ''; return; }
     const fromStep = $('resume-from-step') ? $('resume-from-step').value : '';
     const force = Boolean($('resume-use-current-config') && $('resume-use-current-config').checked);
-    let cmd = 'sudo bash ' + (state.job.cli_resume_command || '').replace(/^sudo bash /, '');
+    let cmd = 'sudo bash ' + (resumeTarget.cli_resume_command || '').replace(/^sudo bash /, '');
     if (cmd.indexOf(' --env ') < 0) {
-      cmdEl.textContent = state.job.cli_resume_command || '';
+      cmdEl.textContent = resumeTarget.cli_resume_command || '';
       return;
     }
     cmd = cmd.replace(/\s+--from-step\s+\S+/g, '').replace(/\s+--force-resume\b/g, '');
@@ -3290,9 +3651,13 @@
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (error) { notice('查看 HTML 报告失败：' + error.message, 'error'); }
   }
-  async function resumeCurrentJob() {
-    if (!state.capability || !state.job) return;
-    const useCurrentConfig = Boolean($('resume-use-current-config') && $('resume-use-current-config').checked);
+  async function resumeCurrentJob(opts) {
+    const options = (opts && typeof opts === 'object' && !opts.preventDefault) ? opts : {};
+    const targetJob = options.targetJob || findResumableJob();
+    if (!state.capability || !targetJob) return;
+    const useCurrentConfig = (options.overrideUseCurrent !== undefined)
+      ? Boolean(options.overrideUseCurrent)
+      : Boolean($('resume-use-current-config') && $('resume-use-current-config').checked);
     if (useCurrentConfig) {
       if (!masterValid()) { notice(masterTopology().reason || 'Master/Etcd 节点数量必须为 1、3、5… 正奇数。', 'error'); return; }
       if (!harborRoleValid()) { notice('Harbor 节点数量与仓库模式不匹配。', 'error'); return; }
@@ -3332,7 +3697,9 @@
         }
       }
     }
-    const fromStep = $('resume-from-step') ? $('resume-from-step').value : '';
+    const fromStep = (options.overrideFromStep !== undefined)
+      ? String(options.overrideFromStep || '')
+      : ($('resume-from-step') ? $('resume-from-step').value : '');
     const payload = {
       request_id: randomUuid(),
       credentials: collectCredentials(),
@@ -3340,9 +3707,9 @@
       force_resume: useCurrentConfig
     };
     if (fromStep) payload.from_step = fromStep;
-    const hitsPrepare = !state.job.prepare_succeeded || fromStep === 'access' || fromStep === 'prepare';
+    const hitsPrepare = !targetJob.prepare_succeeded || fromStep === 'access' || fromStep === 'prepare';
     const hasStorageDiff = (nodes) => {
-      const orig = Array.isArray(state.job.storage_nodes) ? state.job.storage_nodes : null;
+      const orig = Array.isArray(targetJob.storage_nodes) ? targetJob.storage_nodes : null;
       if (!orig || !orig.length) return true;
       const cur = Array.isArray(nodes) ? nodes : [];
       if (cur.length !== orig.length) return true;
@@ -3373,13 +3740,13 @@
         return;
       }
       payload.config = pruned;
-    } else if (state.job.allow_format && state.job.cluster_name && hitsPrepare) {
+    } else if (targetJob.allow_format && targetJob.cluster_name && hitsPrepare) {
       const confirmed = await openDestructiveDialog({
         mode: 'format',
         title: '确认续跑包含磁盘初始化风险',
         warning: '高风险警告：该任务原配置包含新建挂载/格式化（provision/format/auto）存储策略，若命中 prepare 阶段将清除目标空盘全部数据并写入 /etc/fstab。',
-        items: ['集群：' + state.job.cluster_name, '起始阶段：' + (fromStep || '上次未完成阶段')],
-        clusterName: state.job.cluster_name,
+        items: ['集群：' + targetJob.cluster_name, '起始阶段：' + (fromStep || '上次未完成阶段')],
+        clusterName: targetJob.cluster_name,
         submitText: '确认风险并续跑',
         buttonStyle: 'danger'
       });
@@ -3390,16 +3757,52 @@
     }
     setBusy(true); $('direct-status').textContent = '正在提交断点续跑任务…';
     try {
-      const job = await api('/api/jobs/' + encodeURIComponent(state.job.id) + '/resume', 'POST', payload);
-      state.job = job; state.offset = 0; state.log = ''; goStep(3); await refreshJobs();
+      const job = await api('/api/jobs/' + encodeURIComponent(targetJob.id) + '/resume', 'POST', payload);
+      state.job = job; state.offset = 0; state.log = ''; setWorkspace('deploy'); goStep(3); await refreshJobs();
       notice('已提交断点续跑 (resume) 任务；关闭页面不会停止任务。', 'success');
     } catch (error) {
       notice('断点续跑提交失败：' + error.message, 'error');
     } finally { $('direct-status').textContent = ''; setBusy(false); }
   }
+  async function triggerStatelessResetNodes() {
+    if (!state.capability || !state.config || !state.config.nodes || !state.config.nodes.length) return;
+    const cfg = pruneConfig();
+    const clusterName = (cfg && cfg.settings && cfg.settings.CLUSTER_NAME) || '';
+    if (!clusterName) { notice('请先填写集群名称后再执行全量清场。', 'error'); return; }
+    const nodeSummary = (cfg.nodes || []).map((n) => n.name + ' (' + n.address + ')').join('、');
+    const confirmed = await openDestructiveDialog({
+      mode: 'format',
+      title: '确认强制全量清场 (reset --all --stateless)',
+      warning: '高危操作：不依赖本地 runtime 回执，直接按当前表单节点矩阵调用 KubeKey 原生清理剧本清空 K8s、etcd（含数据）、Harbor（含数据）、Docker/containerd 及 /etc/hosts 集群标记。',
+      items: [
+        '目标集群：' + clusterName,
+        '目标节点：' + nodeSummary,
+        '保留项：/data 盘挂载与 /etc/fstab、chrony/NFS 配置、离线资产 assets/。'
+      ],
+      clusterName: clusterName,
+      submitText: '确认强制全量清场',
+      buttonStyle: 'danger'
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const job = await api('/api/execution/reset-nodes', 'POST', {
+        request_id: randomUuid(),
+        config: cfg,
+        credentials: collectCredentials(),
+        confirm_cluster: confirmed.confirm_cluster,
+        debug: debugEnabled()
+      }, 30000);
+      state.job = job; state.offset = 0; state.log = ''; setWorkspace('deploy'); goStep(3); await refreshJobs();
+      notice('已提交强制全量清场任务；清场完成后可直接重新「一键全量安装」。', 'success');
+    } catch (error) {
+      notice('提交强制全量清场失败：' + error.message, 'error');
+    } finally { setBusy(false); }
+  }
   async function clearClaim() {
-    if (!state.capability || !state.job || !state.job.cluster_name) return;
-    const clusterName = state.job.cluster_name;
+    const target = findResumableJob() || state.job;
+    if (!state.capability || !target || !target.cluster_name) return;
+    const clusterName = target.cluster_name;
     if (!window.confirm('确认清理集群“' + clusterName + '”的失败占位记录并允许重新安装？（不会卸载节点上已有内容）')) return;
     setBusy(true); $('direct-status').textContent = '正在清理失败占位…';
     try {
@@ -3491,6 +3894,7 @@
     if ($('resume-from-step')) $('resume-from-step').addEventListener('change', () => { updateResumeCliHint(); syncButtons(); });
     if ($('resume-use-current-config')) $('resume-use-current-config').addEventListener('change', () => { updateResumeCliHint(); syncButtons(); });
     if ($('clear-claim')) $('clear-claim').addEventListener('click', clearClaim);
+    if ($('reset-nodes-stateless')) $('reset-nodes-stateless').addEventListener('click', triggerStatelessResetNodes);
     ['expand-node-name', 'expand-node-address', 'expand-node-internal', 'expand-node-user', 'expand-node-port', 'expand-node-arch', 'expand-node-os', 'expand-node-data-mode', 'expand-node-data', 'expand-node-device'].forEach((fid) => {
       const fEl = $(fid);
       if (fEl) {
@@ -3518,10 +3922,8 @@
     });
     if ($('log-copy')) $('log-copy').addEventListener('click', async () => {
       try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(state.log || '');
-          notice('已复制当前任务日志到剪贴板。', 'success');
-        }
+        await copyTextToClipboard(state.log || '');
+        notice('已复制当前任务日志到剪贴板。', 'success');
       } catch (error) { notice('复制日志失败：' + error.message, 'error'); }
     });
     document.addEventListener('click', (ev) => {
@@ -3532,12 +3934,27 @@
     });
     window.addEventListener('beforeunload', (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ''; } });
   }
+  function hydrateExpandNodeOsSelect() {
+    const selEl = $('expand-node-os');
+    const osField = ((state.schema && state.schema.node_fields) || []).find((f) => f.key === 'os');
+    if (!selEl || !osField || !Array.isArray(osField.enum) || !osField.enum.length) return;
+    const prev = selEl.value;
+    selEl.innerHTML = '';
+    osField.enum.forEach((choice) => {
+      const option = el('option', optionLabel(osField, choice));
+      option.value = String(choice);
+      option.title = optionHelp(osField, choice);
+      selEl.append(option);
+    });
+    if (prev && osField.enum.includes(prev)) selEl.value = prev;
+    else if (osField.default && osField.enum.includes(osField.default)) selEl.value = osField.default;
+  }
   async function start() {
     setBusy(true);
     try {
       const response = await api('/api/schema');
       state.schema = response.schema; state.defaults = response.default_config; state.suggestions = response.suggestions || {};
-      registerEvents(); hydrateStaticHelpTips(); loadConfig(state.defaults); applyPreset('ha', false);
+      registerEvents(); hydrateExpandNodeOsSelect(); hydrateStaticHelpTips(); loadConfig(state.defaults); applyPreset('ha', false);
       await refreshExecution();
       $('wizard').hidden = false; goStep(1);
     } catch (error) {

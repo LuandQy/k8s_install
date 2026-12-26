@@ -72,8 +72,8 @@ cd "$1"
 printf '%s  cluster_verify.py\n%s  config.json\n%s  harbor-ca.pem\n' "$2" "$3" "$4" | sha256sum -c - >&2
 exec python3 ./cluster_verify.py run --config ./config.json --output-dir "$1"
 EOF
-    log "功能验收模式=${verify_mode}（执行节点=${NODE_NAME}；LocalPV PVC=${LOCAL_STORAGE}）；HA 演练需另行测试。节点证据: $remote"
-    log "功能验收内容：① CoreDNS 与 API 域名解析 ② API Server TLS 证书与错误 CA 拒连 ③ 镜像仓库连通/TLS ④ Service ClusterIP/FQDN 转发 ⑤ LocalPV PVC 写入与重建持久化(若开启) ⑥ 跨节点全对连通(仅 cross-node) ⑦ 临时资源按 UID 清理与内核 I/O 守卫"
+    log "功能验收模式=basic（执行节点=${NODE_NAME}；LocalPV PVC=${LOCAL_STORAGE}）。节点证据: $remote"
+    log "基础验收内容：① 节点与 CoreDNS 就绪 ② API Server 与镜像仓库 TLS/连通 ③ 轻量 Pod/DNS/Service 冒烟 ④ LocalPV PVC 挂载写入(若开启) ⑤ 临时资源按 UID 自动清理"
     node_run "$RUN_DIR/cluster-verify-execute.sh" "$remote" \
         "$(sha256_file "$ROOT/lib/cluster_verify.py")" "$(sha256_file "$RUN_DIR/cluster-verify-config.json")" "$(sha256_file "$ca")" \
         > "$RUN_DIR/cluster-verify-return.json" 2> "$RUN_DIR/cluster-verify-node.log" || rc=$?

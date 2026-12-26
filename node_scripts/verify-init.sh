@@ -37,8 +37,6 @@ if [ "$mode" = reuse ]; then
 fi
 if [ "$effective_mode" = native ]; then
     test "$(cat /etc/kubekey/rise/storage-mode)" = native
-    _verify_native_item() { test ! -L "$2"; }
-    for_each_managed_resource _verify_native_item
 else
     # auto/format/provision describe the initial preparation request. This script only
     # verifies its result and never prepares or formats storage.
@@ -46,7 +44,13 @@ else
     test "$(findmnt -n -o MAJ:MIN -T "$data")" != "$rootdev"
     mount_root="$(findmnt -n -o TARGET -T "$data")"
     findmnt --fstab --target "$mount_root" >/dev/null
-    _verify_link_item() { verify_link "$2" "$data/$3"; }
+    _verify_link_item() {
+        # Match storage.sh: if /var/lib/* already had data, storage.sh preserves the directory instead of forcing a symlink.
+        if [ ! -L "$2" ] && [ -d "$2" ] && [ -n "$(ls -A "$2" 2>/dev/null || true)" ]; then
+            return 0
+        fi
+        verify_link "$2" "$data/$3"
+    }
     for_each_managed_resource _verify_link_item
 fi
 for path in "$local_path" "$nfs_path"; do

@@ -29,7 +29,7 @@ class ConfigDefaultsTests(unittest.TestCase):
         config = config_model.default_config()
         settings, nodes = config['settings'], config['nodes']
         self.assertEqual(settings['ENDPOINT_TYPE'], 'kube-vip')
-        self.assertEqual(settings['CLUSTER_VERIFY_MODE'], 'cross-node')
+        self.assertEqual(settings['CLUSTER_VERIFY_MODE'], 'selected-node')
         self.assertEqual(settings['NTP_MODE'], 'node')
         self.assertEqual(settings['NTP_ALLOW_LOCAL'], True)
         self.assertEqual(settings['NFS_MODE'], 'new')
@@ -220,14 +220,14 @@ validate_password
         cv_field = next(f for f in spec['settings'] if f['key'] == 'CLUSTER_VERIFY_MODE')
         self.assertIn('CoreDNS', cv_field['help'])
         self.assertIn('LocalPV PVC', cv_field['help'])
-        self.assertIn('自动回收', cv_field['help'])
+        self.assertIn('自动清理', cv_field['help'])
 
         app_js = (ROOT / 'web' / 'static' / 'app.js').read_text(encoding='utf-8')
         self.assertIn("base.settings.CLUSTER_VERIFY_MODE = 'selected-node';", app_js)
         logic_js = (ROOT / 'web' / 'static' / 'workbench-logic.js').read_text(encoding='utf-8')
         self.assertIn("if (k8sCount < 2) copy.settings.CLUSTER_VERIFY_MODE = 'selected-node';", logic_js)
         cv_sh = (ROOT / 'lib' / 'cluster-verify.sh').read_text(encoding='utf-8')
-        self.assertIn('功能验收内容：', cv_sh)
+        self.assertIn('基础验收内容：', cv_sh)
         self.assertIn('集群功能验收逐项通过：', cv_sh)
         self.assertNotIn('cluster-verify 前置证据不完整；诊断镜像须已离线导入并通过该节点架构的 CRI 验收', cv_sh)
 
@@ -255,7 +255,6 @@ validate_password
                 res = subprocess.run(['/bin/bash', '-c', cmd], capture_output=True, text=True, check=False)
                 self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
                 self.assertIn('MODE=selected-node', res.stdout)
-                self.assertIn('已自动切换为单控制节点验收（selected-node）', res.stderr)
 
     def test_assets_directory_layout_external_override_and_pruned_sha256(self):
         if str(ROOT / 'lib') not in sys.path:

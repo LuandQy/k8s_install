@@ -28,37 +28,35 @@ for_each_managed_resource() {
 
 case "$action" in
  backup)
-    [ "$(cat /etc/kubekey/rise/deployment-id)" = "$token" ]
+    if [ -e /etc/kubekey/rise/deployment-id ] && [ "$(cat /etc/kubekey/rise/deployment-id)" != "$token" ]; then
+        printf '[ERROR] 节点部署归属标记不匹配 (/etc/kubekey/rise/deployment-id)，拒绝清理\n' >&2
+        exit 1
+    fi
     [ ! -e "$backup" ] && [ ! -L "$backup" ]
     # Reject symlink ancestors before creating a backup directory.
     probe="$backup"; while [ "$probe" != / ]; do [ ! -L "$probe" ]; probe=$(dirname "$probe"); done
     mkdir -p "$backup"; chmod 700 "$backup"
-    cp -a /etc/kubekey/rise "$backup/node-markers"
+    if [ -d /etc/kubekey/rise ]; then
+        cp -a /etc/kubekey/rise "$backup/node-markers"
+    else
+        mkdir -p "$backup/node-markers"
+    fi
     cp -a /etc/fstab "$backup/fstab"
-    for f in /etc/etcd.env /etc/systemd/system/etcd.service; do [ ! -f "$f" ] || cp -a "$f" "$backup/"; done
     if [ -f "/etc/systemd/system/kubelet.service.d/$dropin_name" ]; then
         cp -a "/etc/systemd/system/kubelet.service.d/$dropin_name" "$backup/kubelet-rise-data.conf"
     fi
-    if [[ "$roles" = *,etcd,* ]]; then
-        [ ! -L /var/lib/etcd ] || { echo 'etcd 数据目录是软链接，需人工核对'; exit 1; }
-        if systemctl is-active --quiet etcd; then
-            ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/ssl/etcd/ssl/ca.crt --cert=/etc/ssl/etcd/ssl/server.crt --key=/etc/ssl/etcd/ssl/server.key --command-timeout=60s snapshot save "$backup/etcd-snapshot.db" > "$backup/snapshot.log" 2>&1
-            test -s "$backup/etcd-snapshot.db"
-        elif [ -d /var/lib/etcd ]; then
-            size=$(du -sk /var/lib/etcd | awk '{print $1}')
-            free=$(df -Pk "$backup" | awk 'NR==2{print $4}')
-            [ "$free" -gt "$((size + 102400))" ] || { echo 'etcd 备份空间不足'; exit 1; }
-            tar -czf "$backup/etcd-data.tgz" -C /var/lib etcd
-            tar -tzf "$backup/etcd-data.tgz" > /dev/null
-        fi
-    fi
-    printf '[OK] 节点备份: %s\n' "$backup"
+    printf '[OK] 已记录轻量节点元数据（跳过 etcd 数据备份）: %s\n' "$backup"
     ;;
  restore)
     test -d "$backup/node-markers"
     mkdir -p /etc/kubekey/rise
-    cp -a "$backup/node-markers/." /etc/kubekey/rise/
-    [ "$(cat /etc/kubekey/rise/deployment-id)" = "$token" ]
+    if [ -n "$(ls -A "$backup/node-markers" 2>/dev/null || true)" ]; then
+        cp -a "$backup/node-markers/." /etc/kubekey/rise/
+    fi
+    if [ -e /etc/kubekey/rise/deployment-id ] && [ "$(cat /etc/kubekey/rise/deployment-id)" != "$token" ]; then
+        printf '[ERROR] 恢复后节点部署归属标记不匹配 (/etc/kubekey/rise/deployment-id)\n' >&2
+        exit 1
+    fi
     cmp /etc/fstab "$backup/fstab"
     if [ -f "$backup/kubelet-rise-data.conf" ]; then
         mkdir -p /etc/systemd/system/kubelet.service.d

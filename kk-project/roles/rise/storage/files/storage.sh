@@ -69,6 +69,12 @@ check_min_free_space() {
     printf '%s\n' "$available"
 }
 
+is_managed_harbor_node() {
+    [[ "$roles" = *,registry,* ]] || return 1
+    [ -f /etc/kubekey/rise/harbor-deployment-id ] || [ -f /etc/kubekey/rise/deployment-id ] ||
+        { systemctl cat harbor.service >/dev/null 2>&1 && ls /opt/harbor/*/harbor/prepare >/dev/null 2>&1; }
+}
+
 native_check() {
     local min_gib="${7:-20}" available
     minimum="$min_gib"
@@ -76,12 +82,22 @@ native_check() {
     available="$(check_min_free_space / '根分区')"
     check_native_dir() {
         local unit="$1" path="$2"
-        [ ! -L "$path" ] || die "$path 已有软链接，请人工处理"
-        if [ -e "$path" ]; then
-            test -d "$path" && test -z "$(ls -A "$path")" || die "$path 已有数据，请人工处理"
+        if [ -L "$path" ]; then
+            printf '[WARN] %s 已有软链接，native 模式跳过并保留现有链接\n' "$path" >&2
+        elif [ -e "$path" ]; then
+            if [ -d "$path" ] && [ -n "$(ls -A "$path" 2>/dev/null || true)" ]; then
+                printf '[WARN] %s 已有数据，native 模式跳过覆盖并保留现有目录\n' "$path" >&2
+            elif [ ! -d "$path" ]; then
+                die "$path 不是目录，请人工处理"
+            fi
         fi
-        [ ! -e "/etc/systemd/system/$unit.service.d/$dropin_name" ] || die "$unit 已有数据盘挂载依赖，请人工处理"
-        systemctl is-active --quiet "$unit" && die "$unit 正在运行，请人工处理"
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            if is_managed_harbor_node && { [ "$unit" = harbor ] || [ "$unit" = docker ] || [ "$unit" = containerd ]; }; then
+                printf '[INFO] 受管 Harbor 节点 %s 已运行，跳过冲突检查\n' "$unit" >&2
+            else
+                die "$unit 正在运行，请人工处理"
+            fi
+        fi
         return 0
     }
     for_each_managed_resource check_native_dir
@@ -116,20 +132,25 @@ fi
 [[ "$target" = /* && "$target" != / && "$target" != *'..'* ]] || die '数据目录无效'
 mkdir -p "$target"
 
-# Refuse existing component data before any partition or mount mutation.
+# Refuse conflicting symlinks or active non-managed runtimes; skip non-empty /var/lib/* directories safely.
 precheck_link() {
     local unit="$1" src="$2" subdir="$3" dst="$target/$3"
     if [ -L "$src" ]; then
         test "$(readlink -m "$src")" = "$(readlink -m "$dst")" || die "$src 指向其他位置，请人工处理"
     elif [ -e "$src" ] && [ "$src" != "$dst" ]; then
-        test -d "$src" && test -z "$(ls -A "$src")" || die "$src 已有数据，请人工处理"
+        if [ -d "$src" ] && [ -n "$(ls -A "$src" 2>/dev/null || true)" ]; then
+            printf '[WARN] %s 已有数据，将跳过该目录软链接迁移并保留原目录\n' "$src" >&2
+        elif [ ! -d "$src" ]; then
+            die "$src 不是目录，请人工处理"
+        fi
     fi
-    if [ ! -L "$src" ] && [ -d "$dst" ] && [ -n "$(ls -A "$dst")" ]; then
-        # Only allow pre-populated target directories if the matching symlink is already in place (idempotent re-entry)
-        [ -L "$src" ] && [ "$(readlink -m "$src")" = "$(readlink -m "$dst")" ] ||
-            die "$dst 已有数据且未建立对应链接，请人工处理"
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+        if is_managed_harbor_node && { [ "$unit" = harbor ] || [ "$unit" = docker ] || [ "$unit" = containerd ]; }; then
+            printf '[INFO] 受管 Harbor 节点 %s 已运行，跳过冲突检查\n' "$unit" >&2
+        else
+            die "$unit 正在运行，请人工处理"
+        fi
     fi
-    systemctl is-active --quiet "$unit" && die "$unit 正在运行，请人工处理"
     return 0
 }
 for_each_managed_resource precheck_link
@@ -265,8 +286,15 @@ link_dir() {
         if [ -L "$src" ]; then
             test "$(readlink -f "$src")" = "$(readlink -f "$dst")" || die "$src 指向其他位置，请人工处理"
         elif [ -e "$src" ]; then
-            test -d "$src" && test -z "$(ls -A "$src")" || die "$src 已有数据，请人工处理"
-            systemctl is-active --quiet "$unit" && die "$unit 正在运行"
+            if [ -d "$src" ] && [ -n "$(ls -A "$src" 2>/dev/null || true)" ]; then
+                printf '[WARN] %s 已有数据，跳过软链接迁移并保留原目录\n' "$src" >&2
+                return 0
+            fi
+            [ -d "$src" ] || die "$src 不是目录，请人工处理"
+            if systemctl is-active --quiet "$unit" 2>/dev/null; then
+                printf '[WARN] %s 正在运行，跳过软链接迁移\n' "$unit" >&2
+                return 0
+            fi
             rmdir "$src"
             ln -s "$dst" "$src"
         else

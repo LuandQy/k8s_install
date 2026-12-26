@@ -13,6 +13,7 @@ Upstream kk-project/ minimal patch registry (re-apply when upgrading KubeKey v4.
 Run from delivery-v4.0.10:
   bash tools/verify-dev.sh
 """
+import ast
 import os
 from pathlib import Path
 import py_compile
@@ -186,9 +187,62 @@ class StaticHygieneTests(unittest.TestCase):
             )
             self.assertIn(web_handler_map[cmd], exec_py, msg=f'web/execution.py missing {web_handler_map[cmd]} for {cmd}')
 
-        # Customer release packages must exclude internal AGENTS.md
-        self.assertIn('--exclude="${BASE_NAME}/AGENTS.md"', pack_sh)
+        # Release packages should include AGENTS.md so downstream maintainers keep engineering guardrails
+        self.assertNotIn('--exclude="${BASE_NAME}/AGENTS.md"', pack_sh)
         self.assertTrue((ROOT / 'AGENTS.md').is_file())
+
+    def test_runtime_python_compatible_with_python37(self):
+        """Guard lib/*.py and web/*.py against Python 3.8+ syntax/API regressions (e.g. Kylin V10 SP3 Python 3.7)."""
+        py38_apis = (
+            (re.compile(r'\bshlex\.join\s*\('), 'shlex.join (Python 3.8+)'),
+            (re.compile(r'\.removeprefix\s*\('), 'str.removeprefix (Python 3.9+)'),
+            (re.compile(r'\.removesuffix\s*\('), 'str.removesuffix (Python 3.9+)'),
+            (re.compile(r'\bdirs_exist_ok\s*='), 'shutil.copytree dirs_exist_ok (Python 3.8+)'),
+        )
+        builtin_generics = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
+        checked = 0
+        for subdir in ('lib', 'web'):
+            for py in sorted((ROOT / subdir).glob('*.py')):
+                body = py.read_text(encoding='utf-8')
+                rel = py.relative_to(ROOT).as_posix()
+                tree = ast.parse(body, filename=rel)
+                checked += 1
+                has_future_annotations = any(
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == '__future__'
+                    and any(alias.name == 'annotations' for alias in node.names)
+                    for node in tree.body
+                )
+                for node in ast.walk(tree):
+                    self.assertFalse(
+                        isinstance(node, ast.NamedExpr),
+                        msg=f'{rel}:{getattr(node, "lineno", 0)} uses walrus operator (:=), incompatible with Python 3.7',
+                    )
+                    if not has_future_annotations and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
+                        ann_nodes = []
+                        if isinstance(node, ast.AnnAssign):
+                            ann_nodes.append(node.annotation)
+                        else:
+                            if node.returns:
+                                ann_nodes.append(node.returns)
+                            for arg in (*node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg):
+                                if arg and arg.annotation:
+                                    ann_nodes.append(arg.annotation)
+                        for ann in ann_nodes:
+                            for sub in ast.walk(ann):
+                                if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id in builtin_generics:
+                                    self.fail(f'{rel}:{sub.lineno} uses PEP 585 {sub.value.id}[...] without from __future__ import annotations')
+                                if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr):
+                                    self.fail(f'{rel}:{sub.lineno} uses PEP 604 X | Y annotation without from __future__ import annotations')
+                for pattern, label in py38_apis:
+                    self.assertIsNone(pattern.search(body), msg=f'{rel} uses {label} without Python 3.7 fallback')
+                if 'os.memfd_create' in body:
+                    self.assertIn(
+                        "hasattr(os, 'memfd_create')",
+                        body.replace('"', "'"),
+                        msg=f'{rel} uses os.memfd_create without Python 3.7 hasattr fallback',
+                    )
+        self.assertGreaterEqual(checked, 10)
 
 
 if __name__ == '__main__':

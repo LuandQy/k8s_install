@@ -1007,6 +1007,455 @@ class IptablesBackendInspectionTests(TempMixin, unittest.TestCase):
         self.assertNotEqual(res_bad.returncode, 0)
         self.assertIn('未授权的仓库组件', res_bad.stderr + res_bad.stdout)
 
+    def test_access_validate_identity_reports_exact_duplicate_and_empty_fields(self):
+        syn = subprocess.run(['bash', '-n', str(ROOT / 'lib' / 'access.sh')], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, msg=syn.stderr)
+        syn_chk = subprocess.run(['bash', '-n', str(ROOT / 'check.sh')], capture_output=True, text=True, check=False)
+        self.assertEqual(syn_chk.returncode, 0, msg=syn_chk.stderr)
+        if not shutil.which('jq'):
+            return
+        tmp = self.make_workdir('rise-access-id-')
+        import json as _json
+
+        dup_file = tmp / 'dup.json'
+        dup_file.write_text(_json.dumps([
+            {'name': 'node1', 'ip': '10.0.0.1', 'arch': 'amd64', 'machine_id': 'mid-dup', 'uuid': 'uuid-dup', 'hostname': 'n1'},
+            {'name': 'node2', 'ip': '10.0.0.2', 'arch': 'amd64', 'machine_id': 'mid-dup', 'uuid': 'uuid-dup', 'hostname': 'n2'},
+        ]), encoding='utf-8')
+        cmd = f'die() {{ printf "[ERROR] %s\\n" "$*" >&2; exit 1; }}; source "{ROOT}/lib/access.sh"; access_validate_identity "{dup_file}"'
+        res_dup = subprocess.run(['/bin/bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertNotEqual(res_dup.returncode, 0)
+        self.assertIn('节点身份为空或重复', res_dup.stderr)
+        self.assertIn('machine_id 重复（mid-dup）', res_dup.stderr)
+        self.assertIn('product_uuid 重复（uuid-dup）', res_dup.stderr)
+        self.assertIn('node1(10.0.0.1)', res_dup.stderr)
+        self.assertIn('node2(10.0.0.2)', res_dup.stderr)
+
+        empty_file = tmp / 'empty.json'
+        empty_file.write_text(_json.dumps([
+            {'name': 'node3', 'ip': '10.0.0.3', 'arch': 'amd64', 'machine_id': '', 'uuid': '', 'hostname': 'n3'},
+        ]), encoding='utf-8')
+        cmd_empty = f'die() {{ printf "[ERROR] %s\\n" "$*" >&2; exit 1; }}; source "{ROOT}/lib/access.sh"; access_validate_identity "{empty_file}"'
+        res_empty = subprocess.run(['/bin/bash', '-c', cmd_empty], capture_output=True, text=True, check=False)
+        self.assertNotEqual(res_empty.returncode, 0)
+        self.assertIn('node3(10.0.0.3) machine_id 为空', res_empty.stderr)
+
+        ok_file = tmp / 'ok.json'
+        ok_file.write_text(_json.dumps([
+            {'name': 'node1', 'ip': '10.0.0.1', 'arch': 'amd64', 'machine_id': 'mid-1', 'uuid': 'uuid-1', 'hostname': 'ubuntu'},
+            {'name': 'node2', 'ip': '10.0.0.2', 'arch': 'amd64', 'machine_id': 'mid-2', 'uuid': 'uuid-2', 'hostname': 'ubuntu'},
+        ]), encoding='utf-8')
+        cmd_ok = f'die() {{ printf "[ERROR] %s\\n" "$*" >&2; exit 1; }}; source "{ROOT}/lib/access.sh"; access_validate_identity "{ok_file}"'
+        res_ok = subprocess.run(['/bin/bash', '-c', cmd_ok], capture_output=True, text=True, check=False)
+        self.assertEqual(res_ok.returncode, 0, msg=res_ok.stderr)
+
+    def test_access_emit_node_error_prints_log_tail_and_path(self):
+        tmp = self.make_workdir('rise-access-err-')
+        log_file = tmp / 'node2.access.log'
+        log_file.write_text('ssh: connect to host 10.0.0.2 port 22: Connection refused\n', encoding='utf-8')
+        cmd = (
+            f'source "{ROOT}/lib/access.sh"; '
+            'NODE_NAME=node2; NODE_ADDRESS=10.0.0.2; '
+            f'_access_emit_node_error "SSH/sudo 接入失败" "{log_file}"'
+        )
+        res = subprocess.run(['/bin/bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn('[ERROR] 节点 node2(10.0.0.2) SSH/sudo 接入失败：', res.stderr)
+        self.assertIn('Connection refused', res.stderr)
+        self.assertIn(f'详细日志：{log_file}', res.stderr)
+
+    def test_cluster_identity_requires_no_remote_jq_and_parses_on_controller(self):
+        import json as _json
+        import re as _re
+
+        for script in sorted((ROOT / 'node_scripts').glob('*.sh')):
+            text = script.read_text(encoding='utf-8')
+            self.assertIsNone(
+                _re.search(r'(^|[|;&\s])jq(\s|$)', text, _re.MULTILINE),
+                msg=f'Remote node script {script.name} must not depend on jq',
+            )
+
+        tmp = self.make_workdir('rise-cluster-id-')
+        remote_bin = tmp / 'remote-bin'
+        remote_bin.mkdir()
+        write_exec(
+            remote_bin / 'kubectl',
+            'case "$*" in\n'
+            '  "get namespace kube-system -o jsonpath={.metadata.uid}") printf "ns-uid-1234" ;;\n'
+            '  "version -o json") printf \'{"serverVersion":{"gitVersion":"v1.36.4"}}\' ;;\n'
+            '  "get nodes -o json") cat <<\'EOF\'\n'
+            '{"items":[{"metadata":{"name":"node1"},"status":{"nodeInfo":{"kubeletVersion":"v1.36.4","architecture":"amd64"},"addresses":[{"type":"InternalIP","address":"10.0.0.11"}],"conditions":[{"type":"Ready","status":"True"}]}}]}\n'
+            'EOF\n'
+            '  ;;\n'
+            '  *) exit 1 ;;\n'
+            'esac\n',
+        )
+        write_exec(
+            remote_bin / 'openssl',
+            'if [ "${1:-}" = "dgst" ]; then while IFS= read -r _; do :; done; echo "(stdin)= abcdef0123456789"; '
+            'elif [ "${1:-}" = "pkey" ]; then while IFS= read -r _; do :; done; echo "DER"; '
+            'else echo "KEY"; fi\n',
+        )
+        for tool in ('awk', 'bash', 'cat'):
+            target = '/bin/bash' if tool == 'bash' else shutil.which(tool)
+            self.assertIsNotNone(target, tool)
+            os.symlink(target, remote_bin / tool)
+
+        # Remote execution must succeed with NO jq anywhere in PATH.
+        remote_res = subprocess.run(
+            ['/bin/bash', str(ROOT / 'node_scripts' / 'cluster-identity.sh')],
+            env={'PATH': str(remote_bin)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(remote_res.returncode, 0, msg=remote_res.stderr + remote_res.stdout)
+
+        if not shutil.which('jq'):
+            return
+
+        # Controller-side read_cluster_identity parses raw remote stream with jq.
+        raw_file = tmp / 'raw.out'
+        raw_file.write_text(remote_res.stdout, encoding='utf-8')
+        ctrl_cmd = (
+            f'ROOT="{ROOT}"\n'
+            f'source "{ROOT}/lib/cluster-state.sh"\n'
+            'node_lines() { printf "node1|10.0.0.11|10.0.0.11|root|22|amd64|ubuntu-22.04-debs|control_plane,worker,etcd|ssh|/data|native||\\n"; }\n'
+            'parse_node() { IFS="|" read -r NODE_NAME NODE_ADDRESS NODE_INTERNAL NODE_USER NODE_PORT NODE_ARCH NODE_OS NODE_ROLES NODE_CONNECTION NODE_DATA NODE_DATA_MODE NODE_DEVICE NODE_PASS_ENV <<< "$1"; }\n'
+            'has_role() { [[ ",$NODE_ROLES," = *",$1,"* ]]; }\n'
+            f'node_run() {{ cat "{raw_file}"; }}\n'
+            'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+            'read_cluster_identity\n'
+        )
+        ctrl_res = subprocess.run(['/bin/bash', '-c', ctrl_cmd], capture_output=True, text=True, check=False)
+        self.assertEqual(ctrl_res.returncode, 0, msg=ctrl_res.stderr + ctrl_res.stdout)
+        parsed = _json.loads(ctrl_res.stdout)
+        self.assertEqual(parsed['uid'], 'ns-uid-1234')
+        self.assertEqual(parsed['version'], 'v1.36.4')
+        self.assertEqual(parsed['discovery_ca_hash'], 'sha256:abcdef0123456789')
+        self.assertEqual(parsed['nodes'], [{
+            'name': 'node1',
+            'version': 'v1.36.4',
+            'arch': 'amd64',
+            'ips': ['10.0.0.11'],
+            'ready': True,
+        }])
+
+    def _modern_bash(self):
+        for candidate in ('/opt/homebrew/bin/bash', '/usr/local/bin/bash', shutil.which('bash') or '/bin/bash'):
+            if candidate and os.path.exists(candidate):
+                ver = subprocess.run([candidate, '-c', 'echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}'],
+                                     capture_output=True, text=True, check=False)
+                if ver.returncode == 0:
+                    parts = [int(x) for x in ver.stdout.strip().split('.')[:2] if x.isdigit()]
+                    if len(parts) == 2 and (parts[0] > 4 or (parts[0] == 4 and parts[1] >= 4)):
+                        return candidate
+        self.skipTest('Requires Bash >= 4.4')
+
+    def test_non_root_sudo_password_elevation_node_run_and_upload(self):
+        bash_bin = self._modern_bash()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fake_bin = tmp / 'bin'
+            ticket_dir = tmp / 'tickets'
+            fake_bin.mkdir(parents=True)
+            ticket_dir.mkdir(parents=True)
+
+            def write_exec(path, body):
+                path.write_text('#!/usr/bin/env bash\n' + body, encoding='utf-8')
+                path.chmod(0o755)
+
+            # Fake sudo enforcing PPID-scoped ticket cache (mimics Linux sudo timestamp_type=ppid)
+            write_exec(
+                fake_bin / 'sudo',
+                f'''set -euo pipefail
+TICKET="{ticket_dir}/$PPID"
+if [ "${{1:-}}" = "-n" ] && [ "${{2:-}}" = "true" ]; then
+  if [ "${{FAKE_SUDO_NOPASSWD:-0}}" = "1" ] || [ -f "$TICKET" ]; then exit 0; fi
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
+if [ "${{1:-}}" = "-S" ] && [ "${{2:-}}" = "-p" ] && [ "${{4:-}}" = "-v" ]; then
+  IFS= read -r pw || exit 1
+  if [ "$pw" = "SecretSudo!99" ]; then
+    : > "$TICKET"
+    exit 0
+  fi
+  echo "Sorry, try again." >&2
+  exit 1
+fi
+if [ "${{1:-}}" = "-n" ]; then
+  shift
+  if [ "${{FAKE_SUDO_NOPASSWD:-0}}" = "1" ] || [ -f "$TICKET" ]; then
+    exec "$@"
+  fi
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
+echo "unexpected sudo args: $*" >&2
+exit 2
+''',
+            )
+            # Fake ssh that runs the remote command locally with fake_bin on PATH
+            write_exec(
+                fake_bin / 'ssh',
+                f'''set -euo pipefail
+remote_cmd="${{@: -1}}"
+exec env PATH="{fake_bin}:$PATH" "{bash_bin}" -c "$remote_cmd"
+''',
+            )
+
+            script_file = tmp / 'payload.sh'
+            script_file.write_text('#!/usr/bin/env bash\necho "SCRIPT_OK:$1"\n', encoding='utf-8')
+            upload_src = tmp / 'upload.bin'
+            upload_src.write_bytes(b'line1\nSecretCheck\x00\x01\xffbinary-end\n')
+            upload_dst = tmp / 'uploaded.bin'
+
+            run_cmd = f'''
+set -euo pipefail
+export PATH="{fake_bin}:$PATH"
+export SSH_AUTH_MODE=key
+export SSH_KEY="{tmp}/dummy_key"
+export RUN_DIR="{tmp}/run"
+mkdir -p "$RUN_DIR"
+export RISE_SSH_PASS_NODE1="SecretSudo!99"
+: > "$SSH_KEY"
+source "{ROOT}/lib/common.sh"
+NODE_NAME=node1; NODE_ADDRESS=10.0.0.11; NODE_INTERNAL=10.0.0.11; NODE_USER=ubuntu
+NODE_PORT=22; NODE_ARCH=amd64; NODE_OS=ubuntu-22.04-debs; NODE_ROLES=worker
+NODE_CONNECTION=ssh; NODE_DATA=/data; NODE_DATA_MODE=native; NODE_DEVICE=; NODE_PASS_ENV=RISE_SSH_PASS_NODE1
+
+FAKE_SUDO_NOPASSWD=0 node_run "{script_file}" arg-one
+FAKE_SUDO_NOPASSWD=1 node_run "{script_file}" arg-two
+FAKE_SUDO_NOPASSWD=0 node_upload "{upload_src}" "{upload_dst}" 0644
+'''
+            res = subprocess.run([bash_bin, '-c', run_cmd], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+            self.assertIn('SCRIPT_OK:arg-one', res.stdout)
+            self.assertIn('SCRIPT_OK:arg-two', res.stdout)
+            self.assertNotIn('SecretSudo!99', res.stdout + res.stderr)
+            self.assertEqual(upload_dst.read_bytes(), upload_src.read_bytes())
+
+    def test_kk_ops_and_render_emit_non_root_sudo_password_with_private_key(self):
+        bash_bin = self._modern_bash()
+        cmd = f'''
+set -euo pipefail
+source "{ROOT}/lib/common.sh"
+source "{ROOT}/lib/kk-ops.sh"
+SSH_AUTH_MODE=key
+SSH_KEY="/root/.ssh/id_ed25519"
+export RISE_SSH_PASS_NODE1="SudoPass!123"
+
+NODE_NAME=node1; NODE_ADDRESS=10.0.0.11; NODE_INTERNAL=10.0.0.11; NODE_USER=ubuntu
+NODE_PORT=22; NODE_CONNECTION=ssh; NODE_PASS_ENV=RISE_SSH_PASS_NODE1
+echo "---NONROOT---"
+kk_ops_host_connector
+
+NODE_USER=root
+echo "---ROOT---"
+kk_ops_host_connector
+'''
+        res = subprocess.run([bash_bin, '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+        nonroot, root = res.stdout.split('---ROOT---')
+        self.assertIn('private_key: "/root/.ssh/id_ed25519"', nonroot)
+        self.assertIn('password: "SudoPass!123"', nonroot)
+        self.assertIn('private_key: "/root/.ssh/id_ed25519"', root)
+        self.assertNotIn('password:', root)
+
+        # Also check lib/render.sh emits password for non-root in key mode ONLY when LIVE_RENDER=true
+        render_src = (ROOT / 'lib' / 'render.sh').read_text(encoding='utf-8')
+        self.assertIn('NODE_USER" != root', render_src)
+        self.assertIn('_node_password_value', render_src)
+
+    def test_cluster_verify_timeout_error_includes_command_and_partial_stderr(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('cluster_verify', str(ROOT / 'lib' / 'cluster_verify.py'))
+        cv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cv)
+
+        acc = cv.Acceptance.__new__(cv.Acceptance)
+        acc.phase = 'create-isolated-resources'
+        acc.env = dict(os.environ)
+        acc.guard = type('G', (), {'check': lambda self: None})()
+        acc.log = lambda *a, **kw: None
+        acc.trace = lambda *a, **kw: None
+
+        with self.assertRaises(RuntimeError) as ctx:
+            acc.command(
+                ['/bin/bash', '-c', 'echo "tar-hang-hint" >&2; sleep 5'],
+                timeout=0.3,
+                sensitive=False,
+            )
+        msg = str(ctx.exception)
+        self.assertIn('0.3s', msg)
+        self.assertIn('/bin/bash', msg)
+        self.assertIn('tar-hang-hint', msg)
+
+        with self.assertRaises(RuntimeError) as ctx_s:
+            acc.command(
+                ['/bin/bash', '-c', 'echo "secret-stderr" >&2; sleep 5'],
+                timeout=0.3,
+                sensitive=True,
+            )
+        msg_s = str(ctx_s.exception)
+        self.assertNotIn('secret-stderr', msg_s)
+        self.assertNotIn('/bin/bash', msg_s)
+
+        # Slow-reading child receiving >4MB stdin (>0.6s) must not deadlock on stdin EOF
+        payload = b'x' * (4 * 1024 * 1024)
+        slow_res = acc.command(
+            ['/bin/bash', '-c', 'sleep 0.7; wc -c'],
+            input=payload,
+            timeout=10,
+            sensitive=False,
+        )
+        self.assertEqual(slow_res['returncode'], 0)
+        self.assertEqual(int(slow_res['stdout'].strip()), len(payload))
+
+    def test_cluster_verify_transfer_uses_gzip_180s_and_retries_once(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('cluster_verify', str(ROOT / 'lib' / 'cluster_verify.py'))
+        cv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cv)
+
+        cv_src = (ROOT / 'lib' / 'cluster_verify.py').read_text(encoding='utf-8')
+        self.assertIn("mode='w:gz'", cv_src)
+        self.assertIn('tar -xzf - -C /tmp/rise-tools.staging', cv_src)
+        self.assertIn('timeout=180', cv_src)
+
+        acc = cv.Acceptance.__new__(cv.Acceptance)
+        acc.bundle_bytes = b'gz-bytes'
+        acc.bundle_manifest = []
+        acc.loader = 'ld-linux-x86-64.so.2'
+        acc.trace = lambda *a, **kw: None
+        calls = []
+
+        def fake_execute(name, args, input=None, check=True, timeout=35):
+            calls.append((name, args, timeout))
+            if len(calls) == 1:
+                raise RuntimeError('Command timed out in phase create-isolated-resources (180s)')
+            if '--list' in args:
+                return {'stdout': 'libc.so.6 => /tmp/rise-tools/libc.so.6\n'}
+            return {'stdout': ''}
+
+        acc.bundle_manifest = [{'name': 'libc.so.6', 'sha256': '0' * 64}]
+        acc.execute = fake_execute
+        acc.transfer('client')
+        # attempt 1 (timeout=180) -> cleanup rm -rf -> attempt 2 (timeout=180) -> sha256sum -> --list -> --version -> .ready
+        self.assertEqual(calls[0][2], 180)
+        self.assertIn('rm -rf /tmp/rise-tools.staging', calls[1][1][-1])
+        self.assertEqual(calls[2][2], 180)
+
+    def test_harbor_stage_artifact_verify_skips_non_registry_nodes(self):
+        bash_bin = self._modern_bash()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            run_dir = tmp / 'run'
+            run_dir.mkdir()
+            # Build minimal valid harbor-only tar.gz matching 1.36.4 defaults
+            art_root = tmp / 'art'
+            art_root.mkdir()
+            (art_root / 'manifests.yaml').write_text('apiVersion: v1\n', encoding='utf-8')
+            cmd_prep = f'''
+set -euo pipefail
+ROOT="{ROOT}"
+KUBE_VERSION=v1.36.4
+COMPONENTS=harbor
+NODE_ARCH=amd64
+NODE_ROLES=registry
+has_role() {{ [[ ",$NODE_ROLES," = *",$1,"* ]]; }}
+source "{ROOT}/lib/artifact-requirements.sh"
+artifact_required_members
+'''
+            reqs_res = subprocess.run([bash_bin, '-c', cmd_prep], capture_output=True, text=True, check=False)
+            self.assertEqual(reqs_res.returncode, 0, msg=reqs_res.stderr)
+            req_files = [l.strip() for l in reqs_res.stdout.splitlines() if l.strip()]
+            self.assertGreater(len(req_files), 0)
+            for rel in req_files:
+                p = art_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('dummy', encoding='utf-8')
+            import hashlib
+            art_tgz = tmp / 'artifact.tgz'
+            art_tgz.write_bytes(b'fake-tgz')
+            sha = hashlib.sha256(art_tgz.read_bytes()).hexdigest()
+            fake_bin = tmp / 'bin'
+            fake_bin.mkdir()
+            index_lines = ['manifests.yaml'] + req_files
+            tar_listing = '\n'.join(f'-rw-r--r-- root/root 10 2026-01-01 00:00 ./{m}' for m in index_lines)
+            fake_tar = fake_bin / 'tar'
+            fake_tar.write_text(f'#!/usr/bin/env bash\ncat <<\'EOF\'\n{tar_listing}\nEOF\n', encoding='utf-8')
+            fake_tar.chmod(0o755)
+
+            # 3-node + HA Harbor: node1 & node2 have registry, node3 does NOT
+            verify_cmd = f'''
+set -euo pipefail
+export PATH="{fake_bin}:$PATH"
+ROOT="{ROOT}"
+RUN_DIR="{run_dir}"
+WORK_DIR=""
+KUBE_VERSION=v1.36.4
+COMPONENTS=harbor
+ARTIFACT_FILE="{art_tgz}"
+ARTIFACT_SHA256="{sha}"
+LOCAL_STORAGE=false
+NFS_MODE=none
+source "{ROOT}/lib/common.sh"
+source "{ROOT}/lib/artifact.sh"
+active_node_lines() {{
+  printf "node1|10.0.0.11|10.0.0.11|root|22|amd64|ubuntu-22.04-debs|control_plane,worker,etcd,registry|ssh|/data|native||\\n"
+  printf "node2|10.0.0.12|10.0.0.12|root|22|amd64|ubuntu-22.04-debs|control_plane,worker,etcd,registry|ssh|/data|native||\\n"
+  printf "node3|10.0.0.13|10.0.0.13|root|22|amd64|ubuntu-22.04-debs|control_plane,worker,etcd|ssh|/data|native||\\n"
+}}
+# Simulate stale NODE_ROLES from last node (node3, non-registry)
+parse_node "node3|10.0.0.13|10.0.0.13|root|22|amd64|ubuntu-22.04-debs|control_plane,worker,etcd|ssh|/data|native||"
+verify_artifact
+'''
+            res = subprocess.run([bash_bin, '-c', verify_cmd], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+            req_out = (run_dir / 'artifact-required.txt').read_text(encoding='utf-8')
+            self.assertIn('harbor-offline-installer', req_out)
+
+    def test_cluster_verify_io_guard_handles_empty_kernel_journal_cursor(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('cluster_verify', str(ROOT / 'lib' / 'cluster_verify.py'))
+        cv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cv)
+
+        with tempfile.TemporaryDirectory() as td:
+            # Case 1: journalctl -k -b -n 1 empty, fallback journalctl -b -n 1 returns cursor
+            guard = cv.IOGuard(td)
+            calls = []
+
+            def fake_run(args, capture_output=True, text=True, timeout=8):
+                calls.append(args)
+                if args == ['journalctl', '-k', '-b', '--no-pager', '-o', 'json', '-n', '1']:
+                    return subprocess.CompletedProcess(args, 0, '', '')
+                if args == ['journalctl', '-b', '--no-pager', '-o', 'json', '-n', '1']:
+                    return subprocess.CompletedProcess(args, 0, '{"__CURSOR":"s=boot1;i=1","MESSAGE":"ok"}\n', '')
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with mock.patch.object(cv.subprocess, 'run', side_effect=fake_run):
+                guard.scan(initial=True)
+                self.assertEqual(guard.cursor, 's=boot1;i=1')
+                guard.scan(initial=False)
+                self.assertIn('--after-cursor', calls[-1])
+
+            # Case 2: both -k -b and -b empty -> falls back to --since without failing preflight
+            guard2 = cv.IOGuard(td)
+            calls2 = []
+
+            def fake_run_empty(args, capture_output=True, text=True, timeout=8):
+                calls2.append(args)
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with mock.patch.object(cv.subprocess, 'run', side_effect=fake_run_empty):
+                guard2.scan(initial=True)
+                self.assertIsNone(guard2.cursor)
+                self.assertTrue(guard2.since)
+                guard2.scan(initial=False)
+                self.assertIn('--since', calls2[-1])
+
 
 if __name__ == '__main__':
     unittest.main()

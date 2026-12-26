@@ -302,32 +302,49 @@ def _evaluate_node_capacity(node_cfg, settings, root_mount, existing_mounts, dis
     return warnings
 
 
-def _classify_node_conflicts(conflicts):
+def _classify_node_conflicts(conflicts, managed_harbor=False):
     hard_prefixes = (
         '已有配置或数据:', '已有K8s二进制:',
         '运行中的服务:kubelet', '运行中的服务:etcd', '运行中的服务:harbor',
         '仓库端口占用:', '端口占用:', '目标NFS路径已有非受管导出',
         '配置IP不属于目标节点', '实际架构与配置不一致', '路由网段重叠', '缺少默认路由:', '节点标识重复',
-        'iptables后端不一致:', 'iptables双表残留:',
+        'iptables后端不一致:', 'iptables双表残留:', 'cgroup v1 不支持',
     )
-    has_hard_runtime_or_data = any(
+    has_k8s_or_env_hard = any(
         c.startswith((
             '已有配置或数据:', '已有K8s二进制:',
-            '运行中的服务:kubelet', '运行中的服务:etcd', '运行中的服务:harbor',
-            '仓库端口占用:', '端口占用:', '路由与集群CIDR重叠:', '缺少默认路由:', '目标NFS路径已有非受管导出',
-            '配置IP不属于目标节点', '实际架构与配置不一致', '节点标识重复',
-            'iptables后端不一致:', 'iptables双表残留:',
+            '运行中的服务:kubelet', '运行中的服务:etcd',
+            '端口占用:', '路由与集群CIDR重叠:', '缺少默认路由:', '目标NFS路径已有非受管导出',
+            '配置IP不属于目标节点', '实际架构与配置不一致',
+            'iptables后端不一致:', 'iptables双表残留:', 'cgroup v1 不支持',
         ))
         for c in conflicts
     )
+    has_unmanaged_harbor_hard = (not managed_harbor) and any(
+        c.startswith(('运行中的服务:harbor', '仓库端口占用:'))
+        for c in conflicts
+    )
+    has_hard_runtime_or_data = has_k8s_or_env_hard or has_unmanaged_harbor_hard
     detail = []
     cleanable_services = []
     for raw in conflicts:
         if raw.startswith('实际OS') or raw.startswith('需核对麒麟'):
             cat = 'os_mismatch'
+        elif managed_harbor and not has_k8s_or_env_hard and (
+            raw == '运行中的服务:harbor' or raw.startswith('仓库端口占用:')
+        ):
+            cat = 'cleanable_managed_harbor'
+            if 'harbor' not in cleanable_services:
+                cleanable_services.append('harbor')
         elif raw in ('运行中的服务:docker', '运行中的服务:containerd') and not has_hard_runtime_or_data:
             cat = 'cleanable_idle_runtime'
-            cleanable_services.append(raw.split(':', 1)[1])
+            svc_name = raw.split(':', 1)[1]
+            if svc_name not in cleanable_services:
+                cleanable_services.append(svc_name)
+        elif raw == '预装Podman默认CNI:/etc/cni/net.d' and not has_hard_runtime_or_data:
+            cat = 'cleanable_podman'
+            if 'podman' not in cleanable_services:
+                cleanable_services.append('podman')
         else:
             cat = 'hard' if raw.startswith(hard_prefixes) or has_hard_runtime_or_data else 'hard'
         detail.append({'text': raw, 'category': cat})
@@ -634,6 +651,8 @@ class CLIRunner:
                     'reset', '--env', job['config_path'], '--confirm-reset', job['confirm_token']]
             if job.get('reset_all'):
                 argv.append('--all')
+                if job.get('stateless'):
+                    argv.append('--stateless')
             elif job.get('purge_etcd', True):
                 argv.append('--purge-etcd')
             if job.get('debug'):
@@ -694,7 +713,8 @@ class CLIRunner:
 
 class ExecutionService:
     def __init__(self, project_root, data_dir, work_root, allowed_uid, preview_cli=None,
-                 runner=None, probe_runner=None, cleanup_runner=None, trusted_uid=0, plan_ttl=300, clock=None):
+                 runner=None, probe_runner=None, cleanup_runner=None, machine_id_reset_runner=None,
+                 trusted_uid=0, plan_ttl=300, clock=None):
         self.trusted_uid = trusted_uid
         if type(allowed_uid) is not int or allowed_uid < 0:
             fail(400, 'invalid_uid', '必须指定允许连接的本机用户 UID。')
@@ -738,6 +758,7 @@ class ExecutionService:
         self.runner = runner or CLIRunner(self.project)
         self.probe_runner = probe_runner or self._default_probe_runner
         self.cleanup_runner = cleanup_runner or self._default_cleanup_runner
+        self.machine_id_reset_runner = machine_id_reset_runner or self._default_machine_id_reset_runner
         self.plan_ttl, self.clock = plan_ttl, clock or time.time
         self.plans, self.jobs, self.threads = {}, {}, {}
         self.closed = False
@@ -844,8 +865,6 @@ class ExecutionService:
                     fail(400, 'invalid_config', 'HARBOR_ADDRESS 必须是有效的 IPv4 地址。')
                 if parsed_url.get('is_ip') and ext_addr != parsed_url.get('host'):
                     fail(400, 'invalid_config', 'EXTERNAL_REGISTRY_URL 为 IP 地址时，HARBOR_ADDRESS 必须留空或与之相同。')
-        if settings['DEPS_MODE'] == 'online':
-            fail(400, 'offline_required', 'Web 部署需要离线制品，不能选择 online。')
         artifact_file = settings['ARTIFACT_FILE']
         if not artifact_file:
             fail(400, 'artifact_required', '请填写离线制品 ARTIFACT_FILE 的绝对路径。')
@@ -931,6 +950,11 @@ class ExecutionService:
                 if node['connection'] == 'ssh':
                     required.append({'key': 'node:' + node['name'], 'label': node['name'] + ' SSH password',
                                      'required': is_required})
+        elif ssh_mode == 'key':
+            for node in config['nodes']:
+                if node['connection'] == 'ssh' and (node.get('user') or 'root') != 'root':
+                    required.append({'key': 'node:' + node['name'], 'label': node['name'] + ' sudo password',
+                                     'required': False})
         return required
 
     @staticmethod
@@ -1650,8 +1674,15 @@ class ExecutionService:
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
         return proc.returncode, (proc.stdout or ''), (proc.stderr or '')
 
+    def _default_machine_id_reset_runner(self, env_path, node_names, environment):
+        argv = ['/bin/bash', '--noprofile', '--norc', str(self.project / 'tools' / 'reset-machine-id.sh'),
+                '--env', str(env_path), '--nodes', ','.join(node_names)]
+        proc = subprocess.run(argv, cwd=str(env_path.parent), env=environment,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        return proc.returncode, (proc.stdout or ''), (proc.stderr or '')
+
     def cleanup_node_conflicts(self, body):
-        """Controlled cleanup of idle docker/containerd services on one probed node after cluster-name confirmation."""
+        """Controlled cleanup of idle docker/containerd services or preinstalled podman on one probed node."""
         self._source_check()
         if not isinstance(body, dict):
             fail(400, 'invalid_request', '受控清理请求无效。')
@@ -1672,8 +1703,8 @@ class ExecutionService:
             fail(400, 'invalid_services', 'services 必须是非空服务列表。')
         normalized_services = []
         for svc in services:
-            if not isinstance(svc, str) or svc not in ('docker', 'containerd'):
-                fail(400, 'invalid_services', '仅支持受控清理空闲运行时 docker 或 containerd；其余组件禁止自动清理。')
+            if not isinstance(svc, str) or svc not in ('docker', 'containerd', 'podman', 'harbor'):
+                fail(400, 'invalid_services', '仅支持受控清理空闲运行时 docker/containerd、预装 podman 或本工具受管 harbor；其余组件禁止自动清理。')
             if svc not in normalized_services:
                 normalized_services.append(svc)
         expected_cluster = config['settings'].get('CLUSTER_NAME', '')
@@ -1695,10 +1726,15 @@ class ExecutionService:
         if not probed_item or probed_item.get('status') == 'failed':
             fail(409, 'probe_failed', f'节点 {node_name} 探测未通，无法安全核查现网组件状态。')
         cleanable = set(probed_item.get('cleanable_services') or [])
-        if any(item.get('category') == 'hard' for item in (probed_item.get('conflicts_detail') or [])):
+        if probed_item.get('podman_installed'):
+            cleanable.add('podman')
+        if any(
+            item.get('category') == 'hard' and not str(item.get('text') or '').startswith('节点标识重复')
+            for item in (probed_item.get('conflicts_detail') or [])
+        ):
             fail(409, 'hard_blocker_present', '目标节点存在 K8s/etcd/Harbor 数据或硬性阻断项，禁止自动清理；请使用受管集群 reset 或人工排查。')
         if not set(normalized_services) <= cleanable:
-            fail(409, 'not_cleanable', f'请求清理的服务（{",".join(normalized_services)}）当前不在节点 {node_name} 的可清理空闲运行时列表内。')
+            fail(409, 'not_cleanable', f'请求清理的服务（{",".join(normalized_services)}）当前不在节点 {node_name} 的可清理列表内。')
 
         single_cfg = normalize_config(single_cfg)
         for idx, node in enumerate(single_cfg['nodes'], 1):
@@ -1736,6 +1772,166 @@ class ExecutionService:
                 shutil.rmtree(str(cleanup_dir), ignore_errors=True)
         finally:
             env.clear()
+
+    def reset_nodes_machine_id(self, body):
+        """Controlled regeneration of /etc/machine-id on duplicate/empty cloned nodes after cluster-name confirmation."""
+        self._source_check()
+        if not isinstance(body, dict):
+            fail(400, 'invalid_request', '重建 machine-id 请求无效。')
+        try:
+            config = normalize_config(body.get('config'))
+        except ModelError as error:
+            fail(400, 'invalid_config', str(error))
+        credentials = body.get('credentials') or {}
+        if not isinstance(credentials, dict):
+            fail(400, 'invalid_credentials', 'credentials 必须是对象。')
+        req_nodes = body.get('nodes')
+        confirm_cluster = body.get('confirm_cluster')
+        if not isinstance(req_nodes, list) or not req_nodes:
+            fail(400, 'invalid_nodes', 'nodes 必须是非空节点列表。')
+        configured_names = {n.get('name') for n in config['nodes'] if n.get('name')}
+        normalized_nodes = []
+        for raw_name in req_nodes:
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                fail(400, 'invalid_nodes', 'nodes 中包含无效节点名。')
+            name = raw_name.strip()
+            if name not in configured_names:
+                fail(400, 'invalid_nodes', f'配置中未找到节点 {name}。')
+            if name not in normalized_nodes:
+                normalized_nodes.append(name)
+        expected_cluster = config['settings'].get('CLUSTER_NAME', '')
+        if not isinstance(confirm_cluster, str) or confirm_cluster != expected_cluster:
+            fail(400, 'confirmation_required', '重建 machine-id 需输入当前集群名称进行二次确认。')
+
+        probe = self.probe_nodes(config, credentials)
+        probed_by_name = {p.get('name'): p for p in (probe.get('nodes') or []) if p.get('name')}
+        dup_mid_nodes = set()
+        for err in (probe.get('global_errors') or []):
+            if isinstance(err, dict) and err.get('code') == 'duplicate_node_identity' and err.get('field') == 'machine_id':
+                dup_mid_nodes.update(err.get('nodes') or [])
+        hard_state_prefixes = (
+            '已有配置或数据:', '已有K8s二进制:',
+            '运行中的服务:kubelet', '运行中的服务:etcd', '运行中的服务:harbor',
+            '仓库端口占用:', '端口占用:',
+        )
+        for name in normalized_nodes:
+            probed_item = probed_by_name.get(name)
+            if not probed_item or probed_item.get('status') == 'failed':
+                fail(409, 'probe_failed', f'节点 {name} 探测未通，无法安全核查现网组件状态。')
+            if any(c.startswith(hard_state_prefixes) for c in (probed_item.get('conflicts') or [])):
+                fail(409, 'hard_blocker_present', f'节点 {name} 存在 K8s/etcd/Harbor 数据或运行中组件，禁止自动重建 machine-id。')
+            mid_val = str(probed_item.get('machine_id') or '').strip()
+            if name not in dup_mid_nodes and mid_val:
+                fail(409, 'not_duplicate_machine_id', f'节点 {name} 当前不存在 machine_id 重复或为空，拒绝重建。')
+
+        run_cfg = normalize_config(copy.deepcopy(config))
+        for idx, node in enumerate(run_cfg['nodes'], 1):
+            node['password_env'] = 'RISE_WEB_NODE_%s_PASSWORD' % idx if node['connection'] == 'ssh' else ''
+        run_cfg = normalize_config(run_cfg)
+        for val in credentials.values():
+            self._validate_secret_text(val)
+        env = self._base_env()
+        try:
+            any_ssh_pw = False
+            for node in run_cfg['nodes']:
+                if node['name'] not in normalized_nodes or node['connection'] != 'ssh':
+                    continue
+                secret = credentials.get('node:' + node['name'], '')
+                if run_cfg['settings']['SSH_AUTH_MODE'] == 'password' and not secret:
+                    fail(400, 'missing_credentials', f'密码认证模式下重建节点 {node["name"]} 的 machine-id 需填写 SSH 密码。')
+                if secret:
+                    env[node['password_env']] = secret
+                    any_ssh_pw = True
+            if run_cfg['settings']['SSH_AUTH_MODE'] == 'bootstrap' and any_ssh_pw:
+                env['BOOTSTRAP'] = '1'
+            reset_dir = protected_directory(self.work / ('.reset-mid-' + uuid.uuid4().hex), self.trusted_uid)
+            try:
+                env_path = reset_dir / 'reset-mid.env'
+                worker_only = all(set(n.get('roles') or []) == {'worker'} for n in run_cfg['nodes'])
+                env_text = export_env(run_cfg) + ("VALIDATION_SCOPE='workers'\n" if worker_only else '')
+                private_write(env_path, env_text.encode('utf-8'))
+                rc, stdout, stderr = self.machine_id_reset_runner(env_path, normalized_nodes, env)
+                if rc != 0:
+                    detail = (stderr or stdout or '').strip()[-800:]
+                    fail(409, 'reset_machine_id_failed', f'受控重建 machine-id 失败：{detail or "请查看控制端权限与 SSH 连通性"}')
+                return {
+                    'ok': True,
+                    'nodes': normalized_nodes,
+                    'output': stdout.strip(),
+                }
+            finally:
+                shutil.rmtree(str(reset_dir), ignore_errors=True)
+        finally:
+            env.clear()
+
+    def inspect_log(self, body):
+        """Read tail lines of a log file or directory under executor data/work roots for in-browser troubleshooting."""
+        if not isinstance(body, dict) or not isinstance(body.get('path'), str) or not body['path'].strip():
+            fail(400, 'invalid_path', '请提供有效的日志路径。')
+        raw_lines = body.get('lines', 120)
+        try:
+            max_lines = max(10, min(500, int(raw_lines)))
+        except (TypeError, ValueError):
+            max_lines = 120
+        try:
+            target = Path(body['path'].strip()).resolve(strict=True)
+        except OSError:
+            fail(404, 'log_not_found', '目标日志路径不存在或不可访问。')
+        allowed_roots = (self.data.resolve(), self.work.resolve())
+        if not any(target == r or r in target.parents for r in allowed_roots):
+            fail(403, 'forbidden_path', '仅允许查看当前执行器运行目录下的日志文件。')
+        def _extract_error_snippet(text):
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            if not lines:
+                return ''
+            anchor = -1
+            for idx in range(len(lines) - 1, -1, -1):
+                ln = lines[idx]
+                if any(tok in ln for tok in ('Error: task ', 'Traceback (most recent call last):', 'FATAL', '[ERROR]')):
+                    anchor = idx
+                    break
+            if anchor >= 0:
+                start = max(0, anchor - 1)
+                return '\n'.join(lines[start:start + 24])
+            err_hits = [
+                idx for idx, ln in enumerate(lines)
+                if any(tok in ln for tok in ('stderr:', 'error:', 'Error:', 'FAILED!', 'failed'))
+            ]
+            if err_hits:
+                start = max(0, err_hits[-1] - 6)
+                return '\n'.join(lines[start:err_hits[-1] + 10])
+            return '\n'.join(lines[-20:])
+
+        files = []
+        if target.is_file():
+            try:
+                text = target.read_text(encoding='utf-8', errors='replace')
+                tail = '\n'.join(text.splitlines()[-max_lines:])
+                files.append({
+                    'name': target.name, 'path': str(target),
+                    'size': target.stat().st_size, 'content': tail,
+                    'summary': _extract_error_snippet(text),
+                })
+            except OSError as exc:
+                fail(500, 'log_read_failed', f'读取日志失败：{exc}')
+        elif target.is_dir():
+            candidates = sorted(
+                (p for p in target.iterdir() if p.is_file() and not p.is_symlink() and p.suffix == '.log'),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for p in candidates[:8]:
+                try:
+                    text = p.read_text(encoding='utf-8', errors='replace')
+                    tail = '\n'.join(text.splitlines()[-max_lines:])
+                    files.append({
+                        'name': p.name, 'path': str(p),
+                        'size': p.stat().st_size, 'content': tail,
+                        'summary': _extract_error_snippet(text),
+                    })
+                except OSError:
+                    continue
+        return {'ok': True, 'path': str(target), 'is_dir': target.is_dir(), 'files': files}
 
     def probe_nodes(self, config, credentials=None):
         """Run read-only check.sh --collect-only for configured nodes without mutating state."""
@@ -1790,13 +1986,48 @@ class ExecutionService:
                 if summary_file.is_file():
                     for item in strict_json(summary_file.read_text(encoding='utf-8')):
                         summary_map[item.get('name', '')] = item
+                global_errors = list(checks.get('global_errors') or [])
+                dup_fields_seen = {
+                    err.get('field') for err in global_errors
+                    if isinstance(err, dict) and err.get('code') == 'duplicate_node_identity' and err.get('field')
+                }
+                identity_conflicts_by_node = {}
+                for field_key, field_label in (
+                    ('machine_id', 'machine_id'),
+                    ('uuid', 'product_uuid'),
+                ):
+                    groups = {}
+                    for s_name, s_item in summary_map.items():
+                        val = str(s_item.get(field_key) or '').strip()
+                        if val:
+                            groups.setdefault(val, []).append(s_name)
+                    colliding_groups = [(val, sorted(names)) for val, names in groups.items() if len(names) > 1]
+                    if not colliding_groups:
+                        continue
+                    for val, names in colliding_groups:
+                        for n_name in names:
+                            others = [o for o in names if o != n_name]
+                            identity_conflicts_by_node.setdefault(n_name, []).append(
+                                '节点标识重复:%s 与 %s 相同（%s），请检查克隆虚机' % (field_label, '、'.join(others), val)
+                            )
+                    if field_key not in dup_fields_seen:
+                        desc = '；'.join('%s（%s=%s）' % ('、'.join(names), field_label, val) for val, names in colliding_groups)
+                        all_nodes = sorted({n for _, names in colliding_groups for n in names})
+                        global_errors.append({
+                            'code': 'duplicate_node_identity',
+                            'field': field_key,
+                            'nodes': all_nodes,
+                            'message': '节点标识重复（%s）：%s；多见于同模板克隆虚机，请先重建唯一 machine-id 或 BIOS UUID' % (field_label, desc),
+                        })
                 node_by_name = {n['name']: n for n in config['nodes']}
                 probed = []
                 for item in checks.get('nodes', []):
                     name = item.get('node', '')
                     report = summary_map.get(name, {})
                     id_log = run_dir / 'reports' / name / 'identity.log'
-                    os_id = os_ver = os_detail = raw_arch = ''
+                    os_id = os_ver = os_detail = raw_arch = cgroup_ver = ''
+                    managed_harbor = False
+                    binaries = set()
                     if id_log.is_file():
                         for line in id_log.read_text(encoding='utf-8', errors='replace').splitlines():
                             if line.startswith('RISE_OS='):
@@ -1807,6 +2038,13 @@ class ExecutionService:
                                 os_detail = line.split('=', 1)[1]
                             elif line.startswith('RISE_ARCH='):
                                 raw_arch = line.split('=', 1)[1]
+                            elif line.startswith('RISE_BINARY='):
+                                binaries.add(line.split('=', 1)[1].strip())
+                            elif line.startswith('RISE_CGROUP_VERSION='):
+                                cgroup_ver = line.split('=', 1)[1].strip()
+                            elif line.strip() == 'RISE_MANAGED_HARBOR=1':
+                                managed_harbor = True
+                    podman_installed = 'podman' in binaries
                     arch = self._norm_arch(report.get('arch') or raw_arch)
                     os_pkg = self._map_os_package(os_id, os_ver, os_detail)
                     disks, existing_mounts, rec_mode, root_mount = _parse_node_storage(
@@ -1814,20 +2052,31 @@ class ExecutionService:
                         run_dir / 'reports' / name / 'MOUNTS.json',
                     )
                     node_cfg = node_by_name.get(name, {})
-                    conflicts = report.get('conflicts', [])
-                    conflicts_detail, cleanable_services = _classify_node_conflicts(conflicts)
+                    conflicts = list(report.get('conflicts', []))
+                    extra_id_conflicts = identity_conflicts_by_node.get(name, [])
+                    for id_conflict in extra_id_conflicts:
+                        if id_conflict not in conflicts:
+                            conflicts.append(id_conflict)
+                    conflicts_detail, cleanable_services = _classify_node_conflicts(conflicts, managed_harbor=managed_harbor)
                     capacity_warnings = _evaluate_node_capacity(
                         node_cfg, settings, root_mount, existing_mounts, disks,
                     )
+                    node_status = item.get('status', 'unknown')
+                    if extra_id_conflicts and node_status == 'passed':
+                        node_status = 'collected_with_conflicts'
                     probed.append({
                         'name': name,
                         'ip': report.get('ip') or node_cfg.get('internal_address', ''),
-                        'status': item.get('status', 'unknown'),
+                        'status': node_status,
                         'arch': arch,
                         'os_id': os_id,
                         'os_version': os_ver,
                         'os_package': os_pkg,
                         'hostname': report.get('hostname', ''),
+                        'machine_id': report.get('machine_id', ''),
+                        'cgroup_version': cgroup_ver,
+                        'managed_harbor': managed_harbor,
+                        'podman_installed': podman_installed,
                         'conflicts': conflicts,
                         'conflicts_detail': conflicts_detail,
                         'cleanable_services': cleanable_services,
@@ -1847,10 +2096,10 @@ class ExecutionService:
                 ext_ok = (external_registry is None) or (external_registry.get('status') == 'passed')
                 vips_ok = all(v.get('status') == 'passed' for v in vips)
                 return {
-                    'ok': rc == 0 and ext_ok and vips_ok,
+                    'ok': rc == 0 and not global_errors and ext_ok and vips_ok,
                     'exit_code': rc,
                     'nodes': probed,
-                    'global_errors': checks.get('global_errors', []),
+                    'global_errors': global_errors,
                     'external_registry': external_registry,
                     'vips': vips,
                 }
@@ -2186,6 +2435,91 @@ class ExecutionService:
                 thread.start()
             except Exception:
                 fail(500, 'submission_unconfirmed', '集群重置任务提交结果未确认；请核查任务记录。')
+            return self._snapshot(job)
+
+    def reset_nodes_stateless(self, body):
+        """Stateless full reset (--all --stateless) directly from current form config, even if runtime/ was cleared."""
+        required_keys = {'request_id', 'config', 'confirm_cluster'}
+        if not isinstance(body, dict) or not required_keys <= set(body) or set(body) - required_keys - {'credentials', 'debug'}:
+            fail(400, 'invalid_request', '无状态清场请求字段不完整或包含不支持的字段。')
+        identifier = body['request_id']
+        if not isinstance(identifier, str) or not UUID.fullmatch(identifier):
+            fail(400, 'invalid_id', 'request_id 必须为 UUID v4。')
+        debug = bool(body.get('debug', False))
+        try:
+            config = normalize_config(body['config'])
+        except ModelError as error:
+            fail(400, 'invalid_config', str(error))
+        cluster = config['settings'].get('CLUSTER_NAME', '')
+        if not CLUSTER.fullmatch(cluster):
+            fail(400, 'invalid_cluster', '集群名称无效。')
+        if body.get('confirm_cluster') != cluster:
+            fail(409, 'confirmation_mismatch', '确认集群名称与目标集群（%s）不一致。' % cluster)
+        creds = body.get('credentials') or {}
+        if not isinstance(creds, dict):
+            fail(400, 'invalid_credentials', 'credentials 必须是对象。')
+        for val in creds.values():
+            self._validate_secret_text(val)
+        parsed = self._effective(config)
+        state_dir = Path(parsed['settings']['STATE_DIR'])
+        env = self._base_env()
+        nodes_copy = copy.deepcopy(parsed['nodes'])
+        for idx, node in enumerate(nodes_copy, 1):
+            if node['connection'] == 'ssh':
+                node['password_env'] = 'RISE_WEB_RESET_NODE_%s_PASSWORD' % idx
+                secret = creds.get('node:' + node['name'], '')
+                if parsed['settings']['SSH_AUTH_MODE'] == 'password' and not secret:
+                    fail(400, 'missing_credentials', '密码认证模式下清场需填写节点 %s 的 SSH 密码。' % node['name'])
+                if secret:
+                    env[node['password_env']] = secret
+            else:
+                node['password_env'] = ''
+        confirm_token = 'RESET-ALL:' + cluster
+        binding = {'op': 'reset_nodes_stateless', 'request_id': identifier, 'cluster_name': cluster,
+                   'state_dir': str(state_dir), 'confirm_cluster': cluster,
+                   'purge_etcd': True, 'reset_all': True, 'stateless': True, 'debug': debug}
+        with self.lock:
+            if identifier in self.jobs:
+                return self._verify_idempotency(identifier, binding)
+            if self.closed:
+                fail(503, 'executor_closing', '执行器正在关闭。')
+            if any(job['state'] in ACTIVE for job in self.jobs.values()) or state_store.is_cluster_locked(state_dir):
+                fail(409, 'job_busy', '已有部署或运维任务执行中；不自动排队。')
+            self._source_check()
+            reset_cfg = {'schema_version': 1, 'settings': copy.deepcopy(parsed['settings']), 'nodes': nodes_copy}
+            try:
+                directory = protected_directory(self.jobs_dir / identifier, self.trusted_uid)
+                runs_dir = protected_directory(state_dir.parent / 'runs', self.trusted_uid)
+                ledger_dir = protected_directory(state_dir.parent / 'ledger', self.trusted_uid)
+                env['RISE_RUNS_DIR'] = str(runs_dir)
+                env['RISE_LEDGER_DIR'] = str(ledger_dir)
+                config_path = directory / 'reset.env'
+                private_write(config_path, export_env(reset_cfg).encode('utf-8'))
+                private_write(directory / 'binding.json', encoded(binding))
+                private_write(directory / 'output.log', b'')
+                now = stamp()
+                job = {'id': identifier, 'state': 'queued', 'cluster_name': cluster, 'created_at': now, 'updated_at': now,
+                       'exit_code': None, 'stop_requested': False,
+                       'message': '已提交无状态全量清场 (reset --all --stateless) 任务。',
+                       'config_sha256': hashlib.sha256(encoded(binding)).hexdigest(),
+                       'config_path': str(config_path),
+                       'state_dir': str(state_dir), 'work_dir': parsed['settings'].get('WORK_DIR', ''),
+                       'runs_dir': str(runs_dir), 'ledger_dir': str(ledger_dir),
+                       'executor': copy.deepcopy(self.identity),
+                       'operation': 'reset', 'stage': 'reset', 'debug': debug,
+                       'log_level': 'debug' if debug else 'info',
+                       'purge_etcd': True, 'reset_all': True, 'stateless': True,
+                       'confirm_token': confirm_token,
+                       'binding': binding}
+                state_store.record_op_start(state_dir, cluster, 'reset', identifier, job['config_sha256'], 'reset')
+                self.jobs[identifier] = job
+                self._save(job)
+                env['DELIVERY_STOP_FILE'] = str(directory / 'stop-requested')
+                thread = threading.Thread(target=self._run, args=(identifier, env), name='reset-' + identifier, daemon=False)
+                self.threads[identifier] = thread
+                thread.start()
+            except Exception:
+                fail(500, 'submission_unconfirmed', '无状态全量清场任务提交结果未确认；请核查任务记录。')
             return self._snapshot(job)
 
     def redeploy_cluster(self, body):
@@ -2628,12 +2962,18 @@ class ExecutionService:
             return self.probe_nodes(body['config'], body.get('credentials'))
         if op == 'cleanup_node_conflicts':
             return self.cleanup_node_conflicts(body)
+        if op == 'reset_nodes_machine_id':
+            return self.reset_nodes_machine_id(body)
+        if op == 'inspect_log':
+            return self.inspect_log(body)
         if op == 'clusters':
             shape(body, ()); return self.clusters()
         if op == 'expand_workers':
             return self.expand_workers(body)
         if op == 'reset_cluster':
             return self.reset_cluster(body)
+        if op == 'reset_nodes_stateless':
+            return self.reset_nodes_stateless(body)
         if op == 'redeploy_cluster':
             return self.redeploy_cluster(body)
         if op == 'preview':

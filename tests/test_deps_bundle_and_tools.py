@@ -244,6 +244,61 @@ class DepsAndScriptsTests(TempMixin, unittest.TestCase):
         self.assertIn('dnf --disablerepo=* install -y --nogpgcheck', log)
         self.assertIn('socat-1.7.4-1.el9.x86_64.rpm', log)
 
+    def test_deps_sh_bundle_rpm_skips_installed_and_falls_back_skip_broken_on_kylin_conflicts(self):
+        bin_dir, pkg_log = self._setup_bin('dnf', with_nft=True, with_ebtables=False)
+        # Mock rpm: rpm & selinux-policy already installed on Kylin; socat & python3-audit not installed.
+        make_exec(
+            bin_dir / 'rpm',
+            'if [ "$1" = "-qp" ]; then\n'
+            '  b="$(basename "$4")"\n'
+            '  case "$b" in\n'
+            '    rpm-*) echo rpm ;;\n'
+            '    selinux-policy-*) echo selinux-policy ;;\n'
+            '    python3-audit-*) echo python3-audit ;;\n'
+            '    socat-*) echo socat ;;\n'
+            '  esac\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "$1" = "-q" ]; then\n'
+            '  case "$2" in rpm|selinux-policy) exit 0 ;; *) exit 1 ;; esac\n'
+            'fi\n'
+            'exit 1\n',
+        )
+        # Override dnf: fail without --skip-broken when python3-audit is passed; succeed with --skip-broken.
+        make_exec(
+            bin_dir / 'dnf',
+            f'printf "dnf %s\\n" "$*" >> "{pkg_log}"\n'
+            'has_skip=0\n'
+            'for a in "$@"; do [ "$a" = "--skip-broken" ] && has_skip=1; done\n'
+            'if [ "$has_skip" = 0 ] && printf "%s" "$*" | grep -q "python3-audit"; then\n'
+            '  echo "Error: conflicting requests (python3-audit)" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            f'cat > "{bin_dir}/socat" <<\'EOF\'\n#!/bin/sh\nexit 0\nEOF\n'
+            f'chmod +x "{bin_dir}/socat"\n'
+            'exit 0\n',
+        )
+        tgz = self.tmp / 'k8s-depends_kylinv10sp3-2403_amd64.tgz'
+        self._build_bundle_tgz(tgz, 'k8s-depends_kylinv10sp3-2403_amd64', {
+            'socat-1.7.3.2-9.ky10.x86_64.rpm': b'socat-rpm',
+            'rpm-4.15.1-54.p02.se.05.ky10.x86_64.rpm': b'rpm-rpm',
+            'selinux-policy-3.14.2-81.se.29.12.ky10.noarch.rpm': b'selinux-rpm',
+            'python3-audit-3.0-10.se.07.ky10.x86_64.rpm': b'audit-rpm',
+        })
+        os_rel = self.tmp / 'os-release'
+        os_rel.write_text('ID="kylin"\nVERSION_ID="V10"\nVERSION="V10 (Halberd)"\n', encoding='utf-8')
+        res = subprocess.run(
+            ['/bin/bash', str(ROOT / 'kk-project' / 'roles' / 'rise' / 'deps' / 'files' / 'deps.sh'), 'bundle', str(tgz), '1'],
+            env={'PATH': str(bin_dir), 'OS_RELEASE_FILE': str(os_rel), 'TMPDIR': str(self.tmp)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+        log = pkg_log.read_text(encoding='utf-8')
+        self.assertNotIn('rpm-4.15.1-54.p02', log)
+        self.assertNotIn('selinux-policy-3.14.2-81', log)
+        self.assertIn('--nobest --skip-broken', log)
+        self.assertIn('socat-1.7.3.2-9.ky10.x86_64.rpm', log)
+
     def test_deps_sh_bundle_deb_skips_nfs_kernel_server_when_not_needed(self):
         bin_dir, pkg_log = self._setup_bin('apt-get', with_nft=False, with_ebtables=True)
         make_exec(bin_dir / 'dpkg', 'exit 0\n')
@@ -307,6 +362,8 @@ class ConfigModelBundleTests(unittest.TestCase):
         deps_mode = next(f for f in spec['settings'] if f['key'] == 'DEPS_MODE')
         self.assertEqual(deps_mode['default'], 'bundle')
         self.assertIn('bundle', deps_mode['enum'])
+        self.assertIn('online', deps_mode['enum'])
+        self.assertIn('preinstalled', deps_mode['enum'])
         deps_dir = next(f for f in spec['settings'] if f['key'] == 'DEPS_DIR')
         self.assertEqual(deps_dir['visible_when'], {'field': 'DEPS_MODE', 'in': ['bundle']})
         os_field = next(f for f in spec['node_fields'] if f['key'] == 'os')

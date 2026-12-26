@@ -18,6 +18,9 @@ EOF
             printf '        password: %s\n' "$(json_quote "$ssh_password")"
         else
             printf '        private_key: %s\n' "$(json_quote "$SSH_KEY")"
+            if [ "$NODE_USER" != root ] && ssh_password="$(_node_password_value)"; then
+                printf '        password: %s\n' "$(json_quote "$ssh_password")"
+            fi
         fi
     fi
     printf '      internal_ipv4: %s\n' "$NODE_INTERNAL"

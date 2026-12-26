@@ -431,11 +431,23 @@ workflow_run_parallel_dag() {
         workflow_write k8s-install "$([ "$rc2" -eq 0 ] && printf pending || printf failed)"
         RUN_DIR="$_old_run"; export RUN_DIR
         if [ "$rc1" -ne 0 ]; then
+            RUN_DIR="$pdir"; export RUN_DIR
             tail -n 40 "$pdir/harbor-install.log" "$pdir/harbor-projects.log" "$pdir/images-import.log" "$pdir/harbor-preflight.log" 2>/dev/null >&2 || true
-            die "并行 DAG Harbor 轨道失败 (rc=$rc1)，详见 $pdir"
+            local _hlog="$pdir/harbor-install.log"
+            for _cand in "$pdir/harbor-preflight.log" "$pdir/images-import.log" "$pdir/harbor-projects.log" "$pdir/harbor-install.log"; do
+                if [ -s "$_cand" ]; then _hlog="$_cand"; break; fi
+            done
+            die "并行 DAG Harbor 轨道失败 (rc=$rc1)，详细日志：$_hlog（全部日志见 $pdir）"
         fi
+        RUN_DIR="$pdir"; export RUN_DIR
         tail -n 40 "$pdir/oci-preload-"*.log "$pdir/k8s-install.log" 2>/dev/null >&2 || true
-        die "并行 DAG K8s 轨道失败 (rc=$rc2)，详见 $pdir"
+        local _klog="$pdir/k8s-install.log"
+        if [ ! -s "$_klog" ]; then
+            for _cand in "$pdir/oci-preload-"*.log; do
+                if [ -s "$_cand" ]; then _klog="$_cand"; break; fi
+            done
+        fi
+        die "并行 DAG K8s 轨道失败 (rc=$rc2)，详细日志：$_klog（全部日志见 $pdir）"
     fi
 
     # Barrier verification against live HTTPS Harbor
@@ -525,7 +537,7 @@ workflow_run_step() {
             workflow_require prepare; workflow_load_effective
             COMPONENTS=$(cat "$WF_DIR/prepare-scope"); validate_env
             workflow_verify_identity
-            [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = preinstalled ] || die '分步离线安装仅支持 bundle 或 preinstalled 依赖模式'
+            [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = online ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持 bundle、online 或 preinstalled 依赖模式'
             preflight_artifact; prepare_dependencies
             if declare -F extensions_run_phase >/dev/null 2>&1; then
                 extensions_run_phase pre-deploy
@@ -641,12 +653,13 @@ workflow_sync_effective_on_resume() {
     [ -f "$WF_DIR/effective.env" ] || return 0
     case "${WF_FROM_STEP:-}" in access|prepare) return 0;; esac
     local merged_nodes=''
-    local old_work old_nodes old_nfs old_ntp old_deps
+    local old_work old_nodes old_nfs old_ntp old_deps old_kube
     eval "$(
-        unset WORK_DIR NODES NFS_MODE NFS_NODE NFS_SERVER NFS_PATH NFS_SUBDIRS NFS_CSI_ENABLED NFS_VERSION NFS_ANON_UID NFS_ANON_GID NTP_MODE NTP_NODE NTP_SERVERS NTP_ALLOW_LOCAL DEPS_MODE DEPS_DIR PRE_DEPLOY_EXTENSIONS
+        unset WORK_DIR NODES KUBE_VERSION NFS_MODE NFS_NODE NFS_SERVER NFS_PATH NFS_SUBDIRS NFS_CSI_ENABLED NFS_VERSION NFS_ANON_UID NFS_ANON_GID NTP_MODE NTP_NODE NTP_SERVERS NTP_ALLOW_LOCAL DEPS_MODE DEPS_DIR PRE_DEPLOY_EXTENSIONS
         . "$WF_DIR/effective.env"
         printf 'old_work=%q\n' "${WORK_DIR:-}"
         printf 'old_nodes=%q\n' "${NODES:-}"
+        printf 'old_kube=%q\n' "${KUBE_VERSION:-}"
         printf 'old_nfs=%q\n' "${NFS_MODE:-}|${NFS_NODE:-}|${NFS_SERVER:-}|${NFS_PATH:-}|${NFS_SUBDIRS:-}|${NFS_CSI_ENABLED:-}|${NFS_VERSION:-}|${NFS_ANON_UID:-}|${NFS_ANON_GID:-}"
         printf 'old_ntp=%q\n' "${NTP_MODE:-}|${NTP_NODE:-}|${NTP_SERVERS:-}|${NTP_ALLOW_LOCAL:-}"
         printf 'old_deps=%q\n' "${DEPS_MODE:-}|${DEPS_DIR:-}|${PRE_DEPLOY_EXTENSIONS:-}"
@@ -711,6 +724,12 @@ PY
         done
         log '检测到 NTP/NFS 参数变更，已自动将 services-init 与服务验收阶段标记为待重跑'
     fi
+    if [ -n "${old_kube:-}" ] && [ "${KUBE_VERSION:-}" != "$old_kube" ]; then
+        for s in images-import images-verify k8s-install node-images-verify cluster-verify ledger; do
+            [ ! -f "$WF_DIR/$s.json" ] || workflow_write "$s" pending
+        done
+        log "检测到 KUBE_VERSION 变更（${old_kube} -> ${KUBE_VERSION}），已自动将镜像导入与 K8s 安装阶段标记为待重跑"
+    fi
 }
 workflow_reset_from_step() {
     local requested="$1" from_step="${WF_FROM_STEP:-}" s reset_started=false matched=false
@@ -743,7 +762,7 @@ workflow_main() {
     [ -z "${RUN_DIR:-}" ] || die '分步执行使用自动运行目录；--output 仅用于 render'
     [ "$COMPONENTS" != all ] || [ "$IMPORT_IMAGES" = true ] || die '整套安装不能跳过镜像导入'
     case "$requested" in all|install|resume) ledger_require_runtime;; esac
-    [ "$requested" = access ] || [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持离线 bundle 或 preinstalled 依赖模式'
+    [ "$requested" = access ] || [ "$DEPS_MODE" = bundle ] || [ "$DEPS_MODE" = online ] || [ "$DEPS_MODE" = preinstalled ] || die '分步交付仅支持 bundle、online 或 preinstalled 依赖模式'
     linux_root; controller_lock; cluster_lock; assert_no_pending_expansion
     WF_REQUESTED="$requested"
     if [ "$requested" != access ] && [ "$requested" != ledger ]; then

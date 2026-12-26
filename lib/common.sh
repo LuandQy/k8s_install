@@ -316,10 +316,25 @@ ssh_with_password() {
         die '缺少命令: sshpass（且未找到 python3 / lib/ssh-pass.py）'
     fi
 }
+_node_password_value() {
+    local var="${NODE_PASS_ENV:-}"
+    if [ -n "$var" ] && [ -n "${!var:-}" ]; then
+        printf '%s' "${!var}"
+        return 0
+    fi
+    if [ -z "$var" ] && [ -n "${RISE_SSH_PASSWORD:-}" ]; then
+        printf '%s' "$RISE_SSH_PASSWORD"
+        return 0
+    fi
+    return 1
+}
+_sudo_stdin_remote_cmd() {
+    local target_cmd="$1"
+    printf 'bash -c '\''IFS= read -r _p || exit 1; if sudo -n true 2>/dev/null; then unset _p; exec sudo -n %s; fi; if printf "%%s\\n" "$_p" | sudo -S -p "" -v >/dev/null 2>&1; then unset _p; sudo -n %s; exit $?; fi; unset _p; printf "sudo: password authentication failed for %%s\\n" "$(id -un)" >&2; exit 1'\''' "$target_cmd" "$target_cmd"
+}
 node_run() {
-    local script_file="$1" input remote; shift
+    local script_file="$1" input remote sudo_pw=''; shift
     input="$(mktemp "$RUN_DIR/.input.XXXXXX")"
-    { printf 'set --'; printf ' %q' "$@"; printf '\n'; cat "$script_file"; } > "$input"
     local -a opts=( -T -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$NODE_PORT" )
     if [ "$NODE_CONNECTION" = ssh ]; then
         ssh_host_options; opts+=("${SSH_HOST_OPTIONS[@]}")
@@ -328,7 +343,18 @@ node_run() {
         fi
     fi
     remote='bash -se'
-    [ "${RUN_AS_USER:-0}" = 1 ] || [ "$NODE_USER" = root ] || remote='sudo -n bash -se'
+    if [ "${RUN_AS_USER:-0}" != 1 ] && [ "$NODE_USER" != root ]; then
+        if [ "$NODE_CONNECTION" = ssh ] && sudo_pw="$(_node_password_value)"; then
+            remote="$(_sudo_stdin_remote_cmd 'bash -se')"
+        else
+            remote='sudo -n bash -se'
+        fi
+    fi
+    {
+        [ -z "$sudo_pw" ] || printf '%s\n' "$sudo_pw"
+        printf 'set --'; printf ' %q' "$@"; printf '\n'
+        cat "$script_file"
+    } > "$input"
     local rc=0
     if [ "$NODE_CONNECTION" = local ]; then
         bash -se < "$input" || rc=$?
@@ -380,7 +406,7 @@ node_run_parallel() {
     return "$rc"
 }
 node_upload() {
-    local src="$1" dst="$2" quoted remote
+    local src="$1" dst="$2" quoted remote sudo_pw='' payload='' rc=0
     printf -v quoted '%q' "$dst"
     remote="umask 077; cat > $quoted"
     if [ "$NODE_CONNECTION" = local ]; then install -D -m 600 "$src" "$dst"; return; fi
@@ -389,13 +415,25 @@ node_upload() {
     if [ "${SSH_AUTH_MODE:-bootstrap}" != password ] && [ -n "${SSH_MUX_DIR:-}" ] && [ -d "${SSH_MUX_DIR}" ]; then
         opts+=(-o ControlMaster=auto -o "ControlPath=${SSH_MUX_DIR}/%C" -o ControlPersist=120)
     fi
-    if [ "$NODE_USER" != root ]; then printf -v quoted '%q' "$remote"; remote="sudo -n bash -c $quoted"; fi
-    if [ "${SSH_AUTH_MODE:-bootstrap}" = password ]; then
-        [ -n "$NODE_PASS_ENV" ] && [ -n "${!NODE_PASS_ENV:-}" ] || die "缺少 $NODE_NAME 的 SSH 密码环境变量"
-        ssh_with_password "${!NODE_PASS_ENV}" ssh -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no "${opts[@]}" "$NODE_USER@$NODE_ADDRESS" "$remote" < "$src"
-    else
-        ssh "${opts[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "$SSH_KEY" "$NODE_USER@$NODE_ADDRESS" "$remote" < "$src"
+    if [ "$NODE_USER" != root ]; then
+        printf -v quoted '%q' "$remote"
+        if sudo_pw="$(_node_password_value)"; then
+            remote="$(_sudo_stdin_remote_cmd "bash -c $quoted")"
+            payload="$(mktemp "${RUN_DIR:-/tmp}/.upload.XXXXXX")"
+            { printf '%s\n' "$sudo_pw"; cat "$src"; } > "$payload"
+        else
+            remote="sudo -n bash -c $quoted"
+        fi
     fi
+    local input_src="${payload:-$src}"
+    if [ "${SSH_AUTH_MODE:-bootstrap}" = password ]; then
+        [ -n "$NODE_PASS_ENV" ] && [ -n "${!NODE_PASS_ENV:-}" ] || { [ -z "$payload" ] || rm -f "$payload"; die "缺少 $NODE_NAME 的 SSH 密码环境变量"; }
+        ssh_with_password "${!NODE_PASS_ENV}" ssh -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no "${opts[@]}" "$NODE_USER@$NODE_ADDRESS" "$remote" < "$input_src" || rc=$?
+    else
+        ssh "${opts[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "$SSH_KEY" "$NODE_USER@$NODE_ADDRESS" "$remote" < "$input_src" || rc=$?
+    fi
+    [ -z "$payload" ] || rm -f "$payload"
+    return "$rc"
 }
 kk_ssh_preflight() {
     return 0

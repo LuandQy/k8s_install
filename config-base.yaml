@@ -43,6 +43,7 @@ ${WORKER_AUTH_YAML}
     cgroup_driver: systemd
     containerd:
       config_policy: override
+      static_binary: ${CONTAINERD_STATIC_BINARY}
   cni:
     type: calico
     pod_cidr: ${POD_CIDR}

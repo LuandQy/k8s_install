@@ -42,17 +42,17 @@ deployment_plan() {
         '  images-verify   重新检查各实例/VIP 的项目、标签、摘要和所需架构，保存证据。' \
         '  k8s-install     只核验已有仓库；不隐式推镜像，不重复初始化存储或安装 OS 依赖。' \
         '  node-images-verify K8s 安装后逐节点通过 CRI 拉取镜像并检查摘要；不清理缓存。' \
-        '  cluster-verify  在临时命名空间按 selected-node/cross-node 执行真实验收（① CoreDNS/API 解析 ② API TLS 与错误 CA 拒连 ③ 仓库 TLS/连通 ④ Service 转发 ⑤ LocalPV PVC 持久化 ⑥ 跨节点有向连通[cross-node] ⑦ 按 UID 自动清理临时资源与内核 I/O 守卫），无需 Harbor 密码。' \
+        '  cluster-verify  在临时命名空间执行轻量基础功能验收（① 节点与 CoreDNS 就绪 ② API Server 与仓库 TLS/连通 ③ 轻量 Pod/DNS/Service 冒烟 ④ LocalPV PVC 挂载写入 ⑤ 按 UID 自动清理临时资源），无需 Harbor 密码。' \
         '  ledger          无凭据导出 XLSX/JSON/HTML/CSV；未完成验收时标为草稿。' \
-        '  verify          基础组件健康检查；cluster-verify 是独立功能验收，跨节点须显式 cross-node，HA 仍需另验。'
+        '  verify          基础组件健康检查；cluster-verify 执行轻量基础功能验收，HA 故障切换需另行演练。'
     printf '\nSSH 模式：%s；NTP 模式：%s；NTP 节点：%s；NTP 来源：%s；NFS 模式：%s（目录：%s；子目录：%s；CSI：%s）\n' \
         "$SSH_AUTH_MODE" "$NTP_MODE" "${NTP_NODE:-无}" "${NTP_SERVERS:-现场已有或显式本地时间源}" "$NFS_MODE" "${NFS_PATH:-无}" "${NFS_SUBDIRS:-无}" "${NFS_CSI_ENABLED:-false}"
     if [ -n "${SSH_KNOWN_HOSTS:-}" ]; then
         printf '独立 SSH 公钥文件：%s；shell 接入严格核验，文件摘要绑定快照和阶段指纹。\n' "$SSH_KNOWN_HOSTS"
         printf '能力限制：KubeKey %s 内部 SSH 不校验主机公钥；只在每次 KK 前独立 strict SSH/身份核验，不能消除 KK 连接自身窗口。\n' "$KK_VERSION"
     fi
-    printf 'cluster-verify 前置：所选控制节点需 python3、curl/运行库、静态 BusyBox(httpd)、openssl、journalctl；离线 linux-utils 镜像必须已通过仓库与节点验收。\n'
-    printf '功能验收模式：%s；验收项=DNS解析 -> API TLS/错误CA拒连 -> 仓库TLS/连通 -> Service转发 -> LocalPV PVC持久化(若开启) -> 跨节点全对连通(仅cross-node) -> UID自动清理与I/O守卫。\n' "${CLUSTER_VERIFY_MODE:-selected-node}"
+    printf 'cluster-verify 前置：所选控制节点需 python3 与 kubectl；离线基础镜像必须已通过仓库与节点验收。\n'
+    printf '功能验收模式：基础验收（%s）；验收项=节点/CoreDNS就绪 -> API/仓库TLS连通 -> 轻量Pod/DNS/Service冒烟 -> LocalPV PVC写入(若开启) -> UID自动清理。\n' "${CLUSTER_VERIFY_MODE:-selected-node}"
     if [ "$REGISTRY_MODE" = external-registry ]; then
         printf '外部通用 OCI 仓库：%s（引用前缀：%s；TLS=%s；自动上传：%s；账号：%s；解析 IP：%s）\n' \
             "$EXTERNAL_REGISTRY_URL" "${REGISTRY_REF:-$HARBOR_DOMAIN:$HARBOR_PORT}" "${REGISTRY_TLS_MODE:-system-ca}" \

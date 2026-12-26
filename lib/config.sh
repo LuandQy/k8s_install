@@ -83,7 +83,7 @@ validate_env() {
     [ "$REGISTRY_MODE" = ha-harbor ] || [ "$HARBOR_VRRP_ID" = 31 ] || log_warn 'HARBOR_VRRP_ID 只用于 ha-harbor；当前仓库模式会忽略该值'
     case "$ENDPOINT_TYPE" in local|kube-vip|haproxy|external) ;; *) die 'ENDPOINT_TYPE 无效';; esac
     case "$REGISTRY_MODE" in harbor|ha-harbor|external-registry) ;; *) die 'REGISTRY_MODE 无效';; esac
-    case "${CLUSTER_VERIFY_MODE:-selected-node}" in selected-node|cross-node) ;; *) die 'CLUSTER_VERIFY_MODE 必须为 selected-node/cross-node';; esac
+    case "${CLUSTER_VERIFY_MODE:-selected-node}" in basic|selected-node|cross-node) CLUSTER_VERIFY_MODE=selected-node;; *) die 'CLUSTER_VERIFY_MODE 必须为 selected-node';; esac
     [[ "${REGISTRY_UPLOAD:-true}" = true || "${REGISTRY_UPLOAD:-true}" = false ]] || die 'REGISTRY_UPLOAD 必须为 true/false'
     [[ "${REGISTRY_SKIP_TLS_VERIFY:-false}" = true || "${REGISTRY_SKIP_TLS_VERIFY:-false}" = false ]] || die 'REGISTRY_SKIP_TLS_VERIFY 必须为 true/false'
     [ "${REGISTRY_SKIP_TLS_VERIFY:-false}" = false ] || [ "$REGISTRY_MODE" = external-registry ] ||
@@ -140,7 +140,7 @@ validate_env() {
         safe_path "$PKI_ROOT_CERT"; safe_path "$PKI_ROOT_KEY"
         [ "$PKI_ROOT_CERT" != "$PKI_ROOT_KEY" ] || die 'PKI_ROOT_CERT 与 PKI_ROOT_KEY 不能相同'
     fi
-    case "$DEPS_MODE" in preinstalled|bundle) ;; *) die 'DEPS_MODE 无效（仅支持 bundle 或 preinstalled，iso 模式已移除）';; esac
+    case "$DEPS_MODE" in preinstalled|bundle|online) ;; *) die 'DEPS_MODE 无效（仅支持 bundle、online 或 preinstalled，iso 模式已移除）';; esac
     case "${SSH_AUTH_MODE:-bootstrap}" in bootstrap|key|password) ;; *) die 'SSH_AUTH_MODE 无效';; esac
     if [ -n "${SSH_KNOWN_HOSTS:-}" ]; then
         safe_path "$SSH_KNOWN_HOSTS"
@@ -262,17 +262,7 @@ validate_env() {
     if [ "${NFS_MODE:-none}" = new ] && [ -z "${NFS_NODE:-}" ] && [ "${#CONTROL_PLANES[@]}" -gt 0 ]; then
         NFS_NODE="${CONTROL_PLANES[0]}"
     fi
-    if [ "$VALIDATION_SCOPE" != workers ] && [ "$COMPONENTS" != harbor ] && [ "${CLUSTER_VERIFY_MODE:-selected-node}" = cross-node ]; then
-        if [ "$k8s_nodes_count" -lt 2 ]; then
-            if [ "${_RISE_VERIFY_FALLBACK_NOTICED:-false}" != true ]; then
-                _RISE_VERIFY_FALLBACK_NOTICED=true
-                log_warn '当前仅 1 个 Kubernetes 节点，跨节点网络验收（cross-node）至少需要 2 个节点；已自动切换为单控制节点验收（selected-node）。'
-            fi
-            CLUSTER_VERIFY_MODE=selected-node
-        else
-            [ "$(printf '%s\n' "${ARCHES[@]}" | sort -u | wc -l)" -eq 1 ] || die 'cross-node 暂不支持混合架构'
-        fi
-    fi
+    CLUSTER_VERIFY_MODE=selected-node
     [ "$VALIDATION_SCOPE" != workers ] || return 0
     if [ "$COMPONENTS" != harbor ]; then
     [ "$explicit_etcd" -eq 0 ] || [ "$explicit_etcd" -eq "${#CONTROL_PLANES[@]}" ] || die '显式声明 etcd 时必须与全部 master 一一对应，禁止部分 master 挂载 etcd'

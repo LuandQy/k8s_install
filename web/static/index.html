@@ -273,7 +273,9 @@
                   </label>
                   <label class="inline-toggle" for="resume-use-current-config"><input id="resume-use-current-config" type="checkbox" checked> <span>使用当前表单配置续跑（同步刷新参数快照）</span></label>
                   <button id="clear-claim" class="button danger compact" type="button">清理失败占位并重来</button>
+                  <button id="reset-nodes-stateless" class="button danger compact" type="button">强制全量清场 (reset --all)</button>
                   <span class="small-label">CLI 接管命令：</span><code id="job-cli-cmd" class="cli-takeover-cmd"></code>
+                  <div id="job-recovery-reason" class="small-label" hidden></div>
                 </div>
                 <div class="log-terminal-card">
                   <div class="log-terminal-bar">

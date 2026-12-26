@@ -30,6 +30,9 @@ verify_artifact() {
         local -a req_all=() req_arches=()
         while IFS= read -r line; do
             parse_node "$line"
+            if [ "${COMPONENTS:-all}" = harbor ] && ! has_role registry; then
+                continue
+            fi
             artifact_required_members > "$RUN_DIR/artifact-required.node" ||
                 die '无法生成离线包必需成员清单；请核对版本模板与组件范围'
             mapfile -t node_reqs < "$RUN_DIR/artifact-required.node"
@@ -87,12 +90,24 @@ verify_artifact() {
             fi
         fi
     fi
-    # Capture the generator's exit status: a process substitution would hide a
-    # partial list if the version template changed.
-    artifact_required_members > "$RUN_DIR/artifact-required.txt" ||
-        die '无法生成离线包必需成员清单；请核对版本模板与组件范围'
-    mapfile -t required_members < "$RUN_DIR/artifact-required.txt"
-    [ "${#required_members[@]}" -gt 0 ] || die '离线包必需成员清单为空；请核对版本模板与组件范围'
+    # Capture the generator's exit status across active nodes: non-registry nodes
+    # legitimately have no Harbor packages when COMPONENTS=harbor.
+    local line
+    local -a req_all=()
+    while IFS= read -r line; do
+        parse_node "$line"
+        if [ "${COMPONENTS:-all}" = harbor ] && ! has_role registry; then
+            continue
+        fi
+        artifact_required_members > "$RUN_DIR/artifact-required.node" ||
+            die '无法生成离线包必需成员清单；请核对版本模板与组件范围'
+        mapfile -t node_reqs < "$RUN_DIR/artifact-required.node"
+        [ "${#node_reqs[@]}" -gt 0 ] || die '离线包必需成员清单为空；请核对版本模板与组件范围'
+        req_all+=("${node_reqs[@]}")
+    done < <(active_node_lines)
+    rm -f "$RUN_DIR/artifact-required.node"
+    printf '%s\n' "${req_all[@]}" | awk 'NF && !seen[$0]++' > "$RUN_DIR/artifact-required.txt"
+    [ -s "$RUN_DIR/artifact-required.txt" ] || die '离线包必需成员清单为空；请核对版本模板与组件范围'
     if [ "$cache_hit" != true ]; then
         local fifo="$RUN_DIR/.art-sha.fifo" sha_out="$RUN_DIR/.art-sha.txt" pid_sha=0 pipe_rc=0
         rm -f "$fifo" "$sha_out"
@@ -127,17 +142,23 @@ verify_artifact() {
             mv "$cache_dir/verified.meta.tmp" "$cache_dir/verified.meta"
         fi
     fi
-    local line
     while IFS= read -r line; do
         parse_node "$line"
+        if [ "${COMPONENTS:-all}" = harbor ] && ! has_role registry; then
+            continue
+        fi
+        artifact_required_members > "$RUN_DIR/artifact-required.node" ||
+            die '无法生成离线包必需成员清单；请核对版本模板与组件范围'
+        mapfile -t node_reqs < "$RUN_DIR/artifact-required.node"
         local missing=0
-        for member in "${required_members[@]}"; do
+        for member in "${node_reqs[@]}"; do
             if ! grep -Fxq "$member" "$RUN_DIR/archive-index.txt"; then
                 printf '[ERROR] 离线依赖缺失: %s\n' "$member" >&2; missing=1
             fi
         done
         [ "$missing" -eq 0 ] || die "离线包不满足 $KUBE_VERSION/${NODE_ARCH}，未执行安装；请重新制作完整离线包"
     done < <(active_node_lines)
+    rm -f "$RUN_DIR/artifact-required.node"
 }
 ensure_artifact_extracted() {
     [ -n "${ARTIFACT_FILE:-}" ] || return 0

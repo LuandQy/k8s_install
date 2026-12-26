@@ -310,6 +310,32 @@ class Handler(BaseHTTPRequestHandler):
                 'services': body['services'],
                 'confirm_cluster': body['confirm_cluster'],
             })); return
+        if route == '/api/execution/reset-machine-id':
+            if self.command != 'POST':
+                raise APIError(405, 'method_not_allowed', '重建 machine-id 接口只支持 POST。')
+            if self.server.execution is None:
+                raise APIError(404, 'execution_disabled', '当前服务未连接本机执行器，不能重建远端 machine-id。')
+            body = self._body()
+            required = {'config', 'nodes', 'confirm_cluster'}
+            if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'credentials'}:
+                raise APIError(400, 'invalid_request', '重建 machine-id 请求字段不完整或包含不支持的字段。')
+            config = normalize_config(body['config'])
+            creds = normalize_credentials(body.get('credentials'), config)
+            self._send(200, self._execute('reset_nodes_machine_id', {
+                'config': config,
+                'credentials': creds,
+                'nodes': body['nodes'],
+                'confirm_cluster': body['confirm_cluster'],
+            })); return
+        if route == '/api/execution/inspect-log':
+            if self.command != 'POST':
+                raise APIError(405, 'method_not_allowed', '日志查看接口只支持 POST。')
+            if self.server.execution is None:
+                raise APIError(404, 'execution_disabled', '当前服务未连接本机执行器，无法在线查看日志。')
+            body = self._body()
+            if not isinstance(body, dict) or 'path' not in body or set(body) - {'path', 'lines'}:
+                raise APIError(400, 'invalid_request', '日志查看请求字段无效。')
+            self._send(200, self._execute('inspect_log', body)); return
         if route == '/api/execution/clusters':
             if self.command != 'GET':
                 raise APIError(405, 'method_not_allowed', '集群状态接口只支持 GET。')
@@ -336,6 +362,24 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'state_dir', 'purge_etcd', 'reset_all'}:
                 raise APIError(400, 'invalid_request', '集群重置请求字段不完整或包含不支持的字段。')
             self._send(200, self._execute('reset_cluster', body)); return
+        if route == '/api/execution/reset-nodes':
+            if self.command != 'POST':
+                raise APIError(405, 'method_not_allowed', '无状态全量清场接口只支持 POST。')
+            if self.server.execution is None:
+                raise APIError(404, 'execution_disabled', '当前服务未连接本机执行器，无法提交清场任务。')
+            body = self._body()
+            required = {'request_id', 'config', 'confirm_cluster'}
+            if not isinstance(body, dict) or not required <= set(body) or set(body) - required - {'credentials', 'debug'}:
+                raise APIError(400, 'invalid_request', '无状态清场请求字段不完整或包含不支持的字段。')
+            config = normalize_config(body['config'])
+            creds = normalize_credentials(body.get('credentials'), config)
+            self._send(200, self._execute('reset_nodes_stateless', {
+                'request_id': body['request_id'],
+                'config': config,
+                'credentials': creds,
+                'confirm_cluster': body['confirm_cluster'],
+                'debug': bool(body.get('debug', False)),
+            })); return
         if route == '/api/execution/redeploy-cluster':
             if self.command != 'POST':
                 raise APIError(405, 'method_not_allowed', '重新部署接口只支持 POST。')
@@ -571,6 +615,97 @@ def ssh_tunnel_hint(port, env=None, user=None):
     )
 
 
+def _stop_existing_web_servers(project_root, port):
+    """Safely terminate only existing web/server.py instances for this project/port."""
+    import signal
+    import subprocess
+    import time
+
+    me = os.getpid()
+    pid_file = project_root / 'runtime' / 'web.pid'
+    server_script = str((project_root / 'web' / 'server.py').resolve())
+    candidates = set()
+    if pid_file.is_file():
+        try:
+            raw_pid = int(pid_file.read_text(encoding='utf-8').strip())
+            if raw_pid > 1 and raw_pid != me:
+                candidates.add(raw_pid)
+        except (ValueError, OSError):
+            pass
+    try:
+        proc = subprocess.run(['ps', '-eo', 'pid=,args='], capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split(None, 1)
+                if len(parts) < 2 or not parts[0].isdigit():
+                    continue
+                pid = int(parts[0])
+                cmd = parts[1]
+                if pid == me or 'web/server.py' not in cmd:
+                    continue
+                if server_script in cmd or str(project_root) in cmd:
+                    candidates.add(pid)
+                elif port and (f'--port {port}' in cmd or f'--port={port}' in cmd or (port == 8765 and '--port' not in cmd)):
+                    candidates.add(pid)
+    except Exception:
+        pass
+
+    # Verify recorded PID is still a web/server.py process before signaling.
+    verified = []
+    for pid in sorted(candidates):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        try:
+            chk = subprocess.run(['ps', '-p', str(pid), '-o', 'args='], capture_output=True, text=True, timeout=3)
+            if chk.returncode == 0 and 'web/server.py' in (chk.stdout or ''):
+                verified.append(pid)
+        except Exception:
+            continue
+
+    if not verified:
+        try:
+            pid_file.unlink()
+        except OSError:
+            pass
+        return []
+
+    for pid in verified:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 5.0
+    alive = list(verified)
+    while alive and time.time() < deadline:
+        still = []
+        for pid in alive:
+            try:
+                os.kill(pid, 0)
+                still.append(pid)
+            except OSError:
+                pass
+        alive = still
+        if alive:
+            time.sleep(0.15)
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if alive:
+        time.sleep(0.3)
+    try:
+        pid_file.unlink()
+    except OSError:
+        pass
+    return verified
+
+
 def main():
     project_root = Path(__file__).resolve().parents[1]
     default_executor_dir = os.environ.get('RISE_WEB_EXECUTOR_DATA_DIR') or str(project_root / 'runtime' / 'web-executor')
@@ -578,6 +713,8 @@ def main():
     parser = argparse.ArgumentParser(description='本机 Web 配置与部署工作台；默认监听 0.0.0.0:8765，以 root 启动时自动启用内置执行器。')
     parser.add_argument('--host', default='0.0.0.0', help='监听地址，默认 0.0.0.0（支持内网直接访问）；仅本机回环可传 127.0.0.1')
     parser.add_argument('--port', type=int, default=8765, help='监听端口，默认 8765；0 自动分配')
+    parser.add_argument('-f', '--force', action='store_true', help='启动前安全清理并重启已运行的旧 Web 工作台进程（仅清理 web/server.py）')
+    parser.add_argument('-d', '--daemon', action='store_true', help='后台常驻运行（断开 SSH 不退出，日志写入 runtime/web.log）')
     parser.add_argument('--config-only', action='store_true', help='仅启动配置工作台，不启用内置部署执行器')
     parser.add_argument('--executor-data-dir', default=default_executor_dir, help='内置执行器任务、日志与集群状态目录（默认当前发布目录下 runtime/web-executor）')
     parser.add_argument('--work-root', default=default_work_root, help='内置执行器工作目录（默认当前发布目录下 runtime/work）')
@@ -589,6 +726,42 @@ def main():
     if uid != 0 and not args.config_only:
         print('启动 Web 部署工作台需要 root 权限以运行内置执行器；请通过 bash deploy.sh web 或 sudo 启动（仅编辑配置可传 --config-only）。', file=sys.stderr)
         raise SystemExit(1)
+    if args.force and os.environ.get('RISE_WEB_DAEMONIZED') != '1':
+        stopped = _stop_existing_web_servers(project_root, args.port)
+        if stopped:
+            print('已清理旧 Web 工作台进程 (PID: %s)，正在重启…' % ', '.join(str(p) for p in stopped), flush=True)
+    if args.daemon and os.environ.get('RISE_WEB_DAEMONIZED') != '1':
+        import subprocess
+        import time
+        runtime_dir = project_root / 'runtime'
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        log_file = runtime_dir / 'web.log'
+        child_argv = [sys.executable, str(Path(__file__).resolve())]
+        for a in sys.argv[1:]:
+            if a in ('-d', '--daemon', '-f', '--force'):
+                continue
+            child_argv.append(a)
+        child_env = dict(os.environ)
+        child_env['RISE_WEB_DAEMONIZED'] = '1'
+        with open(log_file, 'ab') as lf:
+            proc = subprocess.Popen(
+                child_argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+                env=child_env, start_new_session=True,
+            )
+        time.sleep(0.8)
+        rc = proc.poll()
+        if rc is not None:
+            print('后台启动 Web 工作台失败（退出码 %s），请查看日志: %s' % (rc, log_file), file=sys.stderr)
+            raise SystemExit(rc or 1)
+        print('Web 工作台已在后台常驻运行 (PID: %s)' % proc.pid, flush=True)
+        print('  日志文件: %s' % log_file, flush=True)
+        lan_ip = detect_host_ip()
+        if args.host in ('0.0.0.0', '::'):
+            print('  内网访问: http://%s:%s/' % (lan_ip or '<本机IP>', args.port), flush=True)
+            print('  本机回环: http://127.0.0.1:%s/' % args.port, flush=True)
+        else:
+            print('  访问地址: http://%s:%s/' % (args.host, args.port), flush=True)
+        return
     execution = None
     owned_execution = None
     server = None
@@ -627,6 +800,12 @@ def main():
     else:
         host_fmt = '[%s]' % args.host if ':' in args.host and not args.host.startswith('[') else args.host
         print('http://%s:%s/' % (host_fmt, port), flush=True)
+    pid_file = project_root / 'runtime' / 'web.pid'
+    try:
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(f'{os.getpid()}\n', encoding='utf-8')
+    except OSError:
+        pass
     def _shutdown(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
     try:
@@ -638,6 +817,11 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            if pid_file.is_file() and pid_file.read_text(encoding='utf-8').strip() == str(os.getpid()):
+                pid_file.unlink()
+        except OSError:
+            pass
         server.server_close()
         if owned_execution is not None:
             owned_execution.close()

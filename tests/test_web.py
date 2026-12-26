@@ -1337,6 +1337,294 @@ class ExecutionPreviewTests(unittest.TestCase):
         finally:
             service.close()
 
+    def test_probe_nodes_surfaces_duplicate_identity_conflicts_and_global_errors(self):
+        project = Path(self.tmp) / 'project-dup-id'
+        (project / 'artifact').mkdir(parents=True)
+        (project / 'deploy.sh').write_text('#!/usr/bin/env bash\n', encoding='utf-8')
+        (project / 'artifact' / 'kubekey-artifact.tgz').write_bytes(b'archive')
+
+        def fake_dup_probe_runner(env_path, run_dir, env):
+            for name in ('node1', 'node2'):
+                rep = run_dir / 'reports' / name
+                rep.mkdir(parents=True, exist_ok=True)
+                (rep / 'identity.log').write_text(
+                    'RISE_OS=ubuntu\nRISE_OS_VERSION=24.04\nRISE_ARCH=x86_64\n', encoding='utf-8')
+            (run_dir / 'checks.json').write_text(json.dumps({
+                'schema': 1, 'exit_code': 1,
+                'global_errors': [{
+                    'code': 'duplicate_node_identity',
+                    'field': 'machine_id',
+                    'nodes': ['node1', 'node2'],
+                    'message': '节点标识重复（machine_id）：node1(192.0.2.10)、node2(192.0.2.11)',
+                }],
+                'nodes': [
+                    {'node': 'node1', 'status': 'passed', 'error_summary': ''},
+                    {'node': 'node2', 'status': 'passed', 'error_summary': ''},
+                ],
+            }), encoding='utf-8')
+            (run_dir / 'summary.json').write_text(json.dumps([
+                {'name': 'node1', 'ip': '192.0.2.10', 'arch': 'amd64',
+                 'machine_id': 'same-mid-001', 'uuid': 'same-uuid-001', 'hostname': 'node1', 'conflicts': []},
+                {'name': 'node2', 'ip': '192.0.2.11', 'arch': 'amd64',
+                 'machine_id': 'same-mid-001', 'uuid': 'same-uuid-001', 'hostname': 'node2', 'conflicts': []},
+            ]), encoding='utf-8')
+            return 1, ''
+
+        service = execution.ExecutionService(
+            project_root=str(project), data_dir=str(Path(self.tmp) / 'exec-dup-data'),
+            work_root=str(Path(self.tmp) / 'exec-dup-work'), allowed_uid=os.getuid(),
+            preview_cli=FakeCLI(), runner=lambda *a: 0, probe_runner=fake_dup_probe_runner,
+            trusted_uid=os.getuid())
+        try:
+            cfg = self.config(project)
+            node2 = dict(cfg['nodes'][0], name='node2', address='192.0.2.11',
+                         internal_address='192.0.2.11', roles=['worker'])
+            cfg['nodes'].append(node2)
+            res = service.probe_nodes(cfg)
+            self.assertFalse(res['ok'])
+            fields = {err.get('field') for err in res['global_errors']}
+            self.assertIn('machine_id', fields)
+            self.assertIn('uuid', fields)
+            for node_res in res['nodes']:
+                self.assertEqual(node_res['status'], 'collected_with_conflicts')
+                self.assertTrue(any('节点标识重复:machine_id' in c for c in node_res['conflicts']))
+                self.assertTrue(any('节点标识重复:product_uuid' in c for c in node_res['conflicts']))
+                self.assertTrue(all(d['category'] == 'hard' for d in node_res['conflicts_detail']))
+        finally:
+            service.close()
+
+        app_js = (ROOT / 'web' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('probe-global-errors', app_js)
+        self.assertIn('response.global_errors', app_js)
+        self.assertIn('troubleshoot-direct', app_js)
+        self.assertIn('复制查看命令', app_js)
+        logic_js = (ROOT / 'web' / 'static' / 'workbench-logic.js').read_text(encoding='utf-8')
+        self.assertIn('节点身份为空或重复', logic_js)
+        self.assertIn('directErrors', logic_js)
+        self.assertIn('inspectCommand', logic_js)
+
+    def test_probe_nodes_allows_duplicate_hostname_when_machine_id_and_uuid_unique(self):
+        project = Path(self.tmp) / 'project-dup-host'
+        (project / 'artifact').mkdir(parents=True)
+        (project / 'deploy.sh').write_text('#!/usr/bin/env bash\n', encoding='utf-8')
+        (project / 'artifact' / 'kubekey-artifact.tgz').write_bytes(b'archive')
+
+        def fake_same_host_probe_runner(env_path, run_dir, env):
+            for name in ('node1', 'node2'):
+                rep = run_dir / 'reports' / name
+                rep.mkdir(parents=True, exist_ok=True)
+                (rep / 'identity.log').write_text(
+                    'RISE_OS=ubuntu\nRISE_OS_VERSION=24.04\nRISE_ARCH=x86_64\n', encoding='utf-8')
+            (run_dir / 'checks.json').write_text(json.dumps({
+                'schema': 1, 'exit_code': 0, 'global_errors': [],
+                'nodes': [
+                    {'node': 'node1', 'status': 'passed', 'error_summary': ''},
+                    {'node': 'node2', 'status': 'passed', 'error_summary': ''},
+                ],
+            }), encoding='utf-8')
+            (run_dir / 'summary.json').write_text(json.dumps([
+                {'name': 'node1', 'ip': '192.0.2.10', 'arch': 'amd64',
+                 'machine_id': 'mid-001', 'uuid': 'uuid-001', 'hostname': 'ubuntu', 'conflicts': []},
+                {'name': 'node2', 'ip': '192.0.2.11', 'arch': 'amd64',
+                 'machine_id': 'mid-002', 'uuid': 'uuid-002', 'hostname': 'ubuntu', 'conflicts': []},
+            ]), encoding='utf-8')
+            return 0, ''
+
+        service = execution.ExecutionService(
+            project_root=str(project), data_dir=str(Path(self.tmp) / 'exec-host-data'),
+            work_root=str(Path(self.tmp) / 'exec-host-work'), allowed_uid=os.getuid(),
+            preview_cli=FakeCLI(), runner=lambda *a: 0, probe_runner=fake_same_host_probe_runner,
+            trusted_uid=os.getuid())
+        try:
+            cfg = self.config(project)
+            node2 = dict(cfg['nodes'][0], name='node2', address='192.0.2.11',
+                         internal_address='192.0.2.11', roles=['worker'])
+            cfg['nodes'].append(node2)
+            res = service.probe_nodes(cfg)
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['global_errors'], [])
+            for node_res in res['nodes']:
+                self.assertEqual(node_res['status'], 'passed')
+                self.assertEqual(node_res['conflicts'], [])
+        finally:
+            service.close()
+
+    def test_key_mode_non_root_ssh_node_offers_optional_sudo_password_credential(self):
+        project = Path(self.tmp) / 'project-key-sudo'
+        (project / 'artifact').mkdir(parents=True)
+        (project / 'deploy.sh').write_text('#!/usr/bin/env bash\n', encoding='utf-8')
+        (project / 'artifact' / 'kubekey-artifact.tgz').write_bytes(b'archive')
+        ssh_key = Path(self.tmp) / 'key-sudo-id'
+        ssh_key.write_text('PRIVATE-KEY\n', encoding='utf-8')
+        ssh_key.chmod(0o600)
+        probe_envs = []
+
+        def fake_probe_runner(env_path, run_dir, env):
+            probe_envs.append(dict(env))
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / 'checks.json').write_text(json.dumps({
+                'schema': 1, 'exit_code': 0, 'global_errors': [],
+                'nodes': [{'node': 'node1', 'status': 'passed', 'error_summary': ''}],
+            }), encoding='utf-8')
+            (run_dir / 'summary.json').write_text('[]', encoding='utf-8')
+            return 0, ''
+
+        service = execution.ExecutionService(
+            project_root=str(project), data_dir=str(Path(self.tmp) / 'exec-key-sudo-data'),
+            work_root=str(Path(self.tmp) / 'exec-key-sudo-work'), allowed_uid=os.getuid(),
+            preview_cli=FakeCLI(), runner=lambda *a: 0, probe_runner=fake_probe_runner,
+            trusted_uid=os.getuid())
+        try:
+            cfg = self.config(project)
+            cfg['settings']['SSH_AUTH_MODE'] = 'key'
+            cfg['settings']['SSH_KEY'] = str(ssh_key)
+            cfg['nodes'][0]['connection'] = 'ssh'
+            cfg['nodes'][0]['user'] = 'ubuntu'
+            node2 = dict(cfg['nodes'][0], name='node2', address='192.0.2.11',
+                         internal_address='192.0.2.11', user='root', roles=['worker'])
+            cfg['nodes'].append(node2)
+
+            prev = service.preview(cfg)
+            creds = {c['key']: c for c in prev['required_credentials']}
+            self.assertIn('node:node1', creds)
+            self.assertFalse(creds['node:node1']['required'])
+            self.assertIn('sudo', creds['node:node1']['label'])
+            self.assertNotIn('node:node2', creds)
+
+            probe_res = service.probe_nodes(cfg, {'node:node1': 'UbuntuSudo!1'})
+            self.assertTrue(probe_res['ok'])
+            self.assertEqual(probe_envs[-1].get('RISE_WEB_NODE_1_PASSWORD'), 'UbuntuSudo!1')
+        finally:
+            service.close()
+
+    def test_podman_cni_cleanup_and_duplicate_machine_id_reset(self):
+        probe_state = {
+            'nodes': {
+                'node1': {
+                    'machine_id': 'dup-mid-001',
+                    'uuid': 'uuid-001',
+                    'conflicts': ['预装Podman默认CNI:/etc/cni/net.d'],
+                    'binaries': ['podman'],
+                },
+                'node2': {
+                    'machine_id': 'dup-mid-001',
+                    'uuid': 'uuid-002',
+                    'conflicts': ['预装Podman默认CNI:/etc/cni/net.d'],
+                    'binaries': ['podman'],
+                },
+                'node3': {
+                    'machine_id': 'unique-mid-003',
+                    'uuid': 'uuid-003',
+                    'conflicts': [],
+                    'binaries': [],
+                },
+            }
+        }
+        cleanup_calls = []
+        reset_mid_calls = []
+
+        def fake_probe_runner(env_path, run_dir, env):
+            run_dir.mkdir(parents=True, exist_ok=True)
+            env_text = env_path.read_text(encoding='utf-8')
+            active_names = [n for n in ('node1', 'node2', 'node3') if f'{n}|' in env_text]
+            check_nodes = []
+            summaries = []
+            for name in active_names:
+                st = probe_state['nodes'][name]
+                ndir = run_dir / 'reports' / name
+                ndir.mkdir(parents=True, exist_ok=True)
+                lines = [
+                    'RISE_OS=kylin',
+                    'RISE_OS_VERSION=V10',
+                    'RISE_OS_DETAIL=V10 (Lance)',
+                    'RISE_ARCH=x86_64',
+                ]
+                for b in st.get('binaries', []):
+                    lines.append(f'RISE_BINARY={b}')
+                (ndir / 'identity.log').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                (ndir / 'BLOCKS.json').write_text('{"blockdevices": []}', encoding='utf-8')
+                (ndir / 'MOUNTS.json').write_text('{"filesystems": []}', encoding='utf-8')
+                status = 'collected_with_conflicts' if st['conflicts'] else 'passed'
+                check_nodes.append({'node': name, 'status': status, 'error_summary': ''})
+                summaries.append({
+                    'name': name, 'ip': f'192.0.2.{active_names.index(name) + 10}',
+                    'arch': 'amd64', 'machine_id': st['machine_id'], 'uuid': st['uuid'],
+                    'hostname': name, 'conflicts': list(st['conflicts']),
+                })
+            (run_dir / 'checks.json').write_text(json.dumps({
+                'schema': 1, 'exit_code': 1, 'global_errors': [], 'nodes': check_nodes,
+            }), encoding='utf-8')
+            (run_dir / 'summary.json').write_text(json.dumps(summaries), encoding='utf-8')
+            return 1, ''
+
+        def fake_cleanup_runner(env_path, node_name, services, env):
+            cleanup_calls.append((node_name, list(services)))
+            return 0, 'RISE_CLEANED=podman\n', ''
+
+        def fake_reset_mid_runner(env_path, node_names, env):
+            reset_mid_calls.append(list(node_names))
+            return 0, 'RISE_NODE=node2\nRISE_NEW_MACHINE_ID=new-mid-002\n', ''
+
+        project = Path(self.tmp) / 'project-podman-mid'
+        (project / 'artifact').mkdir(parents=True)
+        (project / 'deploy.sh').write_text('#!/usr/bin/env bash\n', encoding='utf-8')
+        (project / 'artifact' / 'kubekey-artifact.tgz').write_bytes(b'archive')
+        service = execution.ExecutionService(
+            project_root=str(project), data_dir=str(Path(self.tmp) / 'exec-pm-data'),
+            work_root=str(Path(self.tmp) / 'exec-pm-work'), allowed_uid=os.getuid(),
+            preview_cli=FakeCLI(), runner=lambda *a: 0, probe_runner=fake_probe_runner,
+            cleanup_runner=fake_cleanup_runner, machine_id_reset_runner=fake_reset_mid_runner,
+            trusted_uid=os.getuid(),
+        )
+        try:
+            cfg = self.config(project)
+            cfg['settings']['CLUSTER_NAME'] = 'kylin-demo'
+            node2 = dict(cfg['nodes'][0], name='node2', address='192.0.2.11',
+                         internal_address='192.0.2.11', roles=['worker'])
+            node3 = dict(cfg['nodes'][0], name='node3', address='192.0.2.12',
+                         internal_address='192.0.2.12', roles=['worker'])
+            cfg['nodes'].extend([node2, node3])
+
+            probed = service.probe_nodes(cfg)
+            by_name = {n['name']: n for n in probed['nodes']}
+            self.assertEqual(by_name['node1']['cleanable_services'], ['podman'])
+            self.assertTrue(by_name['node1']['podman_installed'])
+            self.assertEqual(by_name['node2']['cleanable_services'], ['podman'])
+            self.assertTrue(any(e.get('field') == 'machine_id' for e in probed['global_errors']))
+
+            cleaned = service.cleanup_node_conflicts({
+                'config': cfg, 'node_name': 'node1', 'services': ['podman'], 'confirm_cluster': 'kylin-demo',
+            })
+            self.assertTrue(cleaned['ok'])
+            self.assertEqual(cleanup_calls, [('node1', ['podman'])])
+
+            with self.assertRaises(execution.ExecutionError) as bad_confirm:
+                service.reset_nodes_machine_id({
+                    'config': cfg, 'nodes': ['node2'], 'confirm_cluster': 'wrong',
+                })
+            self.assertEqual(bad_confirm.exception.code, 'confirmation_required')
+
+            with self.assertRaises(execution.ExecutionError) as not_dup:
+                service.reset_nodes_machine_id({
+                    'config': cfg, 'nodes': ['node3'], 'confirm_cluster': 'kylin-demo',
+                })
+            self.assertEqual(not_dup.exception.code, 'not_duplicate_machine_id')
+
+            reset_res = service.reset_nodes_machine_id({
+                'config': cfg, 'nodes': ['node2'], 'confirm_cluster': 'kylin-demo',
+            })
+            self.assertTrue(reset_res['ok'])
+            self.assertEqual(reset_mid_calls, [['node2']])
+
+            probe_state['nodes']['node2']['conflicts'] = ['已有配置或数据:/etc/kubernetes']
+            with self.assertRaises(execution.ExecutionError) as hard_mid:
+                service.reset_nodes_machine_id({
+                    'config': cfg, 'nodes': ['node2'], 'confirm_cluster': 'kylin-demo',
+                })
+            self.assertEqual(hard_mid.exception.code, 'hard_blocker_present')
+        finally:
+            service.close()
+
 
 if __name__ == '__main__':
     unittest.main()

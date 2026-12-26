@@ -70,8 +70,18 @@ if [ "$kind" != existing ]; then
             fi
         fi
     } > "$tmp"
-    # Parse before changing a working configuration.
-    chronyd -p -f "$tmp" >/dev/null
+    # Parse before changing a working configuration (chrony >= 4.0 supports -p; 3.x e.g. Kylin V10 chrony 3.5 lacks -p).
+    if ! _chrony_parse_out="$(chronyd -p -f "$tmp" 2>&1)"; then
+        case "$_chrony_parse_out" in
+            *"invalid option"*|*"unrecognized option"*)
+                printf '[INFO] 当前 chronyd 不支持 -p 配置预检（常见于 chrony 3.x），跳过预解析\n' >&2
+                ;;
+            *)
+                printf '%s\n' "$_chrony_parse_out" >&2
+                exit 1
+                ;;
+        esac
+    fi
     if [ "$action" = apply ]; then
         if [ -f "$config" ] && grep -q '^# rise-managed:' "$config"; then
             if ! grep -qxF "# rise-managed:$cluster" "$config"; then

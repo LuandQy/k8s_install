@@ -73,7 +73,7 @@ def digest(path):
 
 
 def relative(name):
-    name = name.removeprefix('./') if hasattr(str, 'removeprefix') else (name[2:] if name.startswith('./') else name)
+    name = name[2:] if name.startswith('./') else name
     p = PurePosixPath(name)
     if p.is_absolute() or '..' in p.parts or not name or '\\' in name:
         raise ValueError('unsafe archive/index path: ' + name)

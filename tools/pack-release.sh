@@ -66,7 +66,6 @@ EXCLUDES=(
     --exclude="${BASE_NAME}/state"
     --exclude="${BASE_NAME}/state.*"
     --exclude="${BASE_NAME}/cluster-vars.env"
-    --exclude="${BASE_NAME}/AGENTS.md"
 )
 
 TAR_FLAGS=()

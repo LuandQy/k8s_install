@@ -21,8 +21,16 @@ render_configs() {
                 fi
                 connector="$connector
         password: $(json_quote "$ssh_password")"
-            else connector="$connector
-        private_key: $(json_quote "$SSH_KEY")"; fi
+            else
+                connector="$connector
+        private_key: $(json_quote "$SSH_KEY")"
+                if [ "$NODE_USER" != root ] && { [ "${LIVE_RENDER:-false}" = true ] || [ "${OPS_LIVE_SSH:-false}" = true ]; }; then
+                    if ssh_password="$(_node_password_value)"; then
+                        connector="$connector
+        password: $(json_quote "$ssh_password")"
+                    fi
+                fi
+            fi
         fi
         HOSTS_YAML="$HOSTS_YAML$connector
       internal_ipv4: $NODE_INTERNAL
@@ -139,6 +147,29 @@ render_configs() {
     fi
     OS_PREPARED=false; [ "${DELIVERY_STEP:-false}" != true ] || OS_PREPARED=true
     INSTALL_NERDCTL="${INSTALL_NERDCTL:-true}"
+    local ctd_static="${CONTAINERD_STATIC_BINARY:-auto}"
+    if [ "$ctd_static" != true ] && [ "$ctd_static" != false ]; then
+        ctd_static=false
+        local ctd_ver=''
+        case "${KUBE_VERSION:-}" in
+            v1.36.*|v1.37.*) ctd_ver=v2.3.3 ;;
+            v1.3[0-5].*) ctd_ver=v2.2.6 ;;
+        esac
+        if [ -n "$ctd_ver" ] && [ -n "${ARTIFACT_FILE:-}" ] && [ -d "$ARTIFACT_FILE" ]; then
+            local all_static=true a_arch
+            for a_arch in $(printf '%s\n' "${ARCHES[@]}" | sort -u); do
+                [ -n "$a_arch" ] || continue
+                if [ ! -f "$ARTIFACT_FILE/containerd/$ctd_ver/$a_arch/containerd-static-${ctd_ver#v}-linux-${a_arch}.tar.gz" ]; then
+                    all_static=false
+                    break
+                fi
+            done
+            if [ "$all_static" = true ]; then
+                ctd_static=true
+            fi
+        fi
+    fi
+    CONTAINERD_STATIC_BINARY="$ctd_static"
     SELECTED_MANIFESTS_YAML='[]'
     if [ "${IMAGE_IMPORT_ONLY:-false}" = true ]; then SELECTED_MANIFESTS_YAML=$(selected_target_images | jq -c .); fi
     CALICO_IMAGES_YAML="$(cat "$ROOT/lib/calico-images.json")"

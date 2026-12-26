@@ -46,10 +46,32 @@ load_managed_state() {
     STATE_DIR="$dir"
 }
 read_cluster_identity() {
-    local line
+    local line raw
     while IFS= read -r line; do
         parse_node "$line"
-        if has_role control_plane; then node_run "$ROOT/node_scripts/cluster-identity.sh"; return; fi
+        if has_role control_plane; then
+            raw=$(node_run "$ROOT/node_scripts/cluster-identity.sh") || return 1
+            jq -s '
+                .[0] as $meta |
+                .[1] as $ver |
+                .[2] as $nodes |
+                {
+                    uid: $meta.uid,
+                    version: ($ver.serverVersion.gitVersion // ""),
+                    discovery_ca_hash: $meta.discovery_ca_hash,
+                    nodes: [
+                        $nodes.items[] | {
+                            name: .metadata.name,
+                            version: .status.nodeInfo.kubeletVersion,
+                            arch: .status.nodeInfo.architecture,
+                            ips: [.status.addresses[] | select(.type=="InternalIP") | .address],
+                            ready: any(.status.conditions[]; .type=="Ready" and .status=="True")
+                        }
+                    ]
+                }
+            ' <<< "$raw"
+            return
+        fi
     done < <(node_lines)
     die '没有控制平面'
 }

@@ -390,7 +390,7 @@
       },
       {
         signal: '克隆虚机/身份冲突',
-        re: /(machine[-_.]?id|product_uuid|节点身份变化|身份重复|identity)/i,
+        re: /(machine[-_.]?id|product_uuid|节点身份变化|节点身份为空或重复|节点标识重复|身份重复|identity)/i,
         tip: '节点身份/UUID 冲突：若虚机由同一模板克隆，请清理 /etc/machine-id 与 /var/lib/dbus/machine-id 后通过 dbus-uuidgen 重建并确认唯一主板 UUID。'
       },
       {
@@ -478,15 +478,85 @@
       }
     }
 
+    const directErrors = [];
+    const directHints = [];
+    let inspectPath = '';
+    let inspectCommand = '';
+    const logLines = tail ? tail.split(/\r?\n/) : [];
+    const errorLineRe = /(\[ERROR\]|FAILED!|FATAL|fatal:|Traceback \(most recent call last\)|(?:Type|Value|Runtime|Key|Import|ModuleNotFound|FileNotFound|Attribute|Permission)Error:|Error:|No such file or directory|Permission denied|sudo:|Connection refused|Connection timed out|No route to host|退出码 [1-9])/i;
+    const bannerNoiseRe = /^(Authorized users only|All activities may be monitored|Warning: Permanently added|Please login as)/i;
+    const meaningfulLines = [];
+    for (let i = 0; i < logLines.length; i += 1) {
+      const cleaned = logLines[i].trim();
+      if (!cleaned) continue;
+      if (!bannerNoiseRe.test(cleaned)) meaningfulLines.push(cleaned);
+      if (/^\[HINT\]/i.test(cleaned)) {
+        const hintText = cleaned.replace(/^\[HINT\]\s*/i, '').trim();
+        if (hintText && directHints.indexOf(hintText) < 0) directHints.push(hintText);
+        continue;
+      }
+      if (errorLineRe.test(cleaned) && directErrors.indexOf(cleaned) < 0) {
+        directErrors.push(cleaned);
+      }
+      const detailLogMatch = /(?:详细日志：|日志:\s*)([^\s）)]+\.log)/.exec(cleaned);
+      if (detailLogMatch) {
+        inspectPath = detailLogMatch[1];
+        inspectCommand = 'tail -n 80 ' + inspectPath;
+      } else {
+        const runDirMatch = /运行记录：\s*(\S+)/.exec(cleaned);
+        if (runDirMatch) {
+          inspectPath = runDirMatch[1];
+          inspectCommand = 'ls -la ' + inspectPath + ' && tail -n 80 ' + inspectPath + '/*.log 2>/dev/null || true';
+        }
+      }
+    }
+    if (!inspectCommand && job.runs_dir) {
+      inspectPath = String(job.runs_dir);
+      inspectCommand = 'ls -lt ' + inspectPath + ' | head -n 10';
+    }
+
     return {
       title: (job.state === 'stopped' ? '任务已停止 · 排障与恢复引导' : '执行异常 · 排障与恢复引导'),
       stage: rawStage,
       stageLabel: stageNames[rawStage] || rawStage,
       resumable: resumable,
       matchedSignals: matchedSignals,
+      directErrors: directErrors.slice(-4),
+      directHints: directHints.slice(-2),
+      fallbackTailLines: meaningfulLines.slice(-12),
+      inspectPath: inspectPath,
+      inspectCommand: inspectCommand,
       suggestions: suggestions.slice(0, 4),
       recoverySteps: recoverySteps
     };
+  }
+  function findResumableJob(jobs, currentJob, targetCluster) {
+    const hasWorkflowProgress = (j) => {
+      if (!j || !j.workflow_stages || typeof j.workflow_stages !== 'object') return false;
+      return Object.keys(j.workflow_stages).some((k) => {
+        const st = j.workflow_stages[k];
+        return st && st !== 'pending';
+      });
+    };
+    const isResumableDeploy = (j) => Boolean(
+      j && ['failed', 'stopped', 'interrupted'].indexOf(j.state) >= 0
+        && ['add-workers', 'reset', 'redeploy'].indexOf(j.stage) < 0
+        && hasWorkflowProgress(j)
+    );
+    const cluster = targetCluster || (currentJob && currentJob.cluster_name) || '';
+    if (!cluster) return isResumableDeploy(currentJob) ? currentJob : null;
+    const list = Array.isArray(jobs) ? jobs : [];
+    for (let i = 0; i < list.length; i += 1) {
+      const j = list[i];
+      if (!j || j.cluster_name !== cluster) continue;
+      if (j.stage === 'reset' && j.state === 'succeeded') return null;
+      if (['add-workers', 'reset', 'redeploy'].indexOf(j.stage) >= 0) continue;
+      if (j.state === 'succeeded') return null;
+      if (!hasWorkflowProgress(j)) continue;
+      if (isResumableDeploy(j)) return j;
+      return null;
+    }
+    return null;
   }
   return {
     nextNodeName: nextNodeName,
@@ -502,6 +572,7 @@
     detectScenarioPreset: detectScenarioPreset,
     parseExternalRegistryUrl: parseExternalRegistryUrl,
     buildExternalRegistryPreview: buildExternalRegistryPreview,
-    buildTroubleshootingGuide: buildTroubleshootingGuide
+    buildTroubleshootingGuide: buildTroubleshootingGuide,
+    findResumableJob: findResumableJob
   };
 });

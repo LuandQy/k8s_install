@@ -248,7 +248,10 @@ def normalize_config(config):
         raise ModelError('配置包含未知或禁止的字段；不接受密码值、运行参数或自定义 Bash 变量')
     normalized = {}
     for key, field in fields.items():
-        normalized[key] = _field(values.get(key, copy.deepcopy(field['default'])), field, key)
+        raw_val = values.get(key, copy.deepcopy(field['default']))
+        if key == 'CLUSTER_VERIFY_MODE' and raw_val in ('cross-node', 'basic', ''):
+            raw_val = 'selected-node'
+        normalized[key] = _field(raw_val, field, key)
     node_fields = {f['key']: f for f in spec['node_fields']}
     normalized_nodes = []
     for index, node in enumerate(nodes, 1):
@@ -268,10 +271,8 @@ def normalize_config(config):
         normalized['NFS_SERVER'] = ''
         normalized['NFS_CSI_ENABLED'] = False
         normalized['LOCAL_STORAGE'] = False
-    if normalized.get('COMPONENTS') != 'harbor' and normalized.get('CLUSTER_VERIFY_MODE') == 'cross-node':
-        k8s_count = sum(1 for n in normalized_nodes if {'control_plane', 'worker'} & set(n.get('roles') or []))
-        if k8s_count < 2:
-            normalized['CLUSTER_VERIFY_MODE'] = 'selected-node'
+    if normalized.get('CLUSTER_VERIFY_MODE') in ('cross-node', 'basic', ''):
+        normalized['CLUSTER_VERIFY_MODE'] = 'selected-node'
     return {'schema_version': 1, 'settings': normalized, 'nodes': normalized_nodes}
 
 

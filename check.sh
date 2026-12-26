@@ -109,6 +109,15 @@ check_one() {
         if ! jq -e 'any(.[]; (.dst // "") == "default" or (.dst // "") == "0.0.0.0/0")' "$dir/ROUTES.json" >/dev/null 2>&1; then
             echo 'RISE_CONFLICT=缺少默认路由:K8s节点无default路由会导致Calico/tigera-operator无法访问Service网段，请配置默认路由（离线环境可添加on-link默认路由）' >> "$dir/identity.log"
         fi
+        local cg_ver
+        cg_ver="$(sed -n 's/^RISE_CGROUP_VERSION=//p' "$dir/identity.log")"
+        if [ "$cg_ver" = v1 ]; then
+            case "${KUBE_VERSION:-}" in
+                v1.3[5-9].*|v1.[4-9][0-9].*|v2.*)
+                    echo "RISE_CONFLICT=cgroup v1 不支持 Kubernetes ${KUBE_VERSION}（K8s v1.35+ 已移除 cgroup v1）；请将 KUBE_VERSION 改为 v1.34.11 或 v1.33.13" >> "$dir/identity.log"
+                    ;;
+            esac
+        fi
     fi
     local mid uuid hostname conflicts
     mid="$(sed -n 's/^RISE_MACHINE_ID=//p' "$dir/identity.log")"
@@ -166,10 +175,18 @@ summaries=("$RUN_DIR"/reports/*/summary.json)
 if [ "${#summaries[@]}" -gt 0 ]; then jq -s . "${summaries[@]}" > "$RUN_DIR/summary.json"
 else printf '[]\n' > "$RUN_DIR/summary.json"; failed=1; fi
 : > "$RUN_DIR/global-errors.jsonl"
-for field in machine_id uuid hostname; do
+for field in machine_id uuid; do
     if jq -e --arg key "$field" 'group_by(.[$key]) | any(.[]; length>1 and (.[0][$key]|length)>0)' "$RUN_DIR/summary.json" >/dev/null; then
-        log "发现重复 ${field}，请检查克隆节点"; failed=1
-        jq -n --arg field "$field" '{code:"duplicate_node_identity",field:$field,message:"多个节点身份重复，请检查克隆节点"}' >> "$RUN_DIR/global-errors.jsonl"
+        dup_desc=$(jq -r --arg key "$field" '
+            [group_by(.[$key])[] | select(length>1 and ((.[0][$key] // "")|length)>0)
+             | "\([.[] | "\(.name)(\(.ip))"] | join("、"))（\($key)=\(.[0][$key])）"] | join("；")
+        ' "$RUN_DIR/summary.json")
+        dup_nodes=$(jq -c --arg key "$field" '
+            [group_by(.[$key])[] | select(length>1 and ((.[0][$key] // "")|length)>0) | .[].name] | unique
+        ' "$RUN_DIR/summary.json")
+        log "发现重复 ${field}：${dup_desc}，请检查克隆节点"; failed=1
+        jq -n --arg field "$field" --arg msg "节点标识重复（${field}）：${dup_desc}；多见于同模板克隆虚机，请先重建唯一 machine-id 或 BIOS UUID" --argjson nodes "$dup_nodes" \
+            '{code:"duplicate_node_identity",field:$field,nodes:$nodes,message:$msg}' >> "$RUN_DIR/global-errors.jsonl"
     fi
 done
 jq -r '(["name","ip","arch","hostname","conflicts"]|@csv),(.[]|[.name,.ip,.arch,.hostname,(.conflicts|join(";"))]|@csv)' "$RUN_DIR/summary.json" > "$RUN_DIR/summary.csv"

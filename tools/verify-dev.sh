@@ -6,10 +6,11 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="/opt/homebrew/bin:$PATH"
 cd "$ROOT"
 
-python3 -m py_compile web/execution.py web/server.py web/config_model.py
+python3 -m py_compile web/execution.py web/server.py web/config_model.py lib/*.py
 if command -v node >/dev/null 2>&1; then
     node --check web/static/app.js
     node --check web/static/workbench-logic.js
+    node tests/workbench-logic.test.js
 fi
 
 python3 -m unittest \

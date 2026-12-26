@@ -1,8 +1,9 @@
 - name: DNS | Ensure local DNS entries are up-to-date
   loop: "{{ .native.localDNS | toJson }}"
   command: |
-    # Clean up any previous Kubekey-managed DNS blocks
+    # Clean up any previous Kubekey-managed and rise-deploy cluster DNS blocks to avoid duplicate entries
     sed -i '/# kubekey hosts BEGIN/,/# kubekey hosts END/d' {{ .item }}
+    sed -i '/# rise-deploy cluster/d' {{ .item }}
     # Write the latest Kubekey DNS configuration
     cat >> {{ .item }} <<EOF
     # kubekey hosts BEGIN

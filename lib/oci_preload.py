@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build an uncompressed OCI Image Layout tar for direct `ctr images import`."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import io

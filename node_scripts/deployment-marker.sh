@@ -16,6 +16,22 @@ case "$action" in
         else
             (umask 077; set -o noclobber; printf '%s\n' "$token" > "$dir/$marker")
         fi;;
-    verify) [ "$(cat "$dir/$marker")" = "$token" ];;
+    verify)
+        if [ ! -e "$dir/$marker" ]; then
+            printf '[ERROR] 节点缺少部署归属标记 %s（可能上次安装未完成或已被清理）\n' "$dir/$marker" >&2
+            printf '[HINT] 若为半途失败部署，请改用「全量清理 (reset --all)」或从对应阶段断点续跑。\n' >&2
+            exit 1
+        fi
+        if [ "$(cat "$dir/$marker")" != "$token" ]; then
+            printf '[ERROR] 节点部署归属标记不匹配 (%s)，拒绝跨集群操作\n' "$dir/$marker" >&2
+            exit 1
+        fi;;
+    verify-or-absent)
+        if [ -e "$dir/$marker" ]; then
+            if [ "$(cat "$dir/$marker")" != "$token" ]; then
+                printf '[ERROR] 节点部署归属标记不匹配 (%s)，拒绝跨集群操作\n' "$dir/$marker" >&2
+                exit 1
+            fi
+        fi;;
     *) exit 1;;
 esac

@@ -225,4 +225,43 @@ assert.strictEqual(extPreview.tlsMode, 'skip-verify');
 assert.ok(extPreview.examples.includes('harbor.123.com/rise/kubesphere/kube-apiserver:v1.36.4'));
 assert.ok(extPreview.warnings.some((w) => w.includes('跳过 TLS 证书校验')));
 
+// findResumableJob state-machine regression guards
+const wfFailed = {access: 'succeeded', prepare: 'failed'};
+const wfEmpty = {access: 'pending', prepare: 'pending'};
+assert.strictEqual(
+  logic.findResumableJob([
+    {id: 'j2', cluster_name: 'c1', stage: 'reset', state: 'succeeded'},
+    {id: 'j1', cluster_name: 'c1', stage: 'k8s', state: 'failed', workflow_stages: wfFailed},
+  ], null, 'c1'),
+  null
+);
+assert.strictEqual(
+  logic.findResumableJob([
+    {id: 'j3', cluster_name: 'c1', stage: 'resume', state: 'failed', workflow_stages: wfEmpty},
+    {id: 'j2', cluster_name: 'c1', stage: 'reset', state: 'succeeded'},
+    {id: 'j1', cluster_name: 'c1', stage: 'k8s', state: 'failed', workflow_stages: wfFailed},
+  ], null, 'c1'),
+  null
+);
+assert.strictEqual(
+  logic.findResumableJob([
+    {id: 'j2', cluster_name: 'c1', stage: 'reset', state: 'failed'},
+    {id: 'j1', cluster_name: 'c1', stage: 'k8s', state: 'failed', workflow_stages: wfFailed},
+  ], null, 'c1').id,
+  'j1'
+);
+assert.strictEqual(
+  logic.findResumableJob([
+    {id: 'j1', cluster_name: 'c1', stage: 'prepare', state: 'failed', workflow_stages: wfEmpty},
+  ], null, 'c1'),
+  null
+);
+assert.strictEqual(
+  logic.findResumableJob([
+    {id: 'j1', cluster_name: 'c1', stage: 'all', state: 'succeeded', workflow_stages: {access: 'succeeded'}},
+    {id: 'j0', cluster_name: 'c1', stage: 'k8s', state: 'failed', workflow_stages: wfFailed},
+  ], null, 'c1'),
+  null
+);
+
 console.log('WORKBENCH_LOGIC_OK');

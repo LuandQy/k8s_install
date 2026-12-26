@@ -14,7 +14,7 @@ export RECOVERY_CONTEXT
 . "$ROOT/lib/prepared-config.sh"
 . "$ROOT/lib/kk-ops.sh"
 explicit_env=false
-env_file="$ROOT/cluster-vars.env"; preview=false; purge=true; reset_all=false; confirm_reset=''
+env_file="$ROOT/cluster-vars.env"; preview=false; purge=true; reset_all=false; stateless=false; confirm_reset=''
 while [ "$#" -gt 0 ]; do
     case "$1" in --env|--output|--confirm-reset) [ "$#" -ge 2 ] || die "$1 需要参数值";; esac
     case "$1" in
@@ -23,6 +23,7 @@ while [ "$#" -gt 0 ]; do
         --preview) preview=true; shift;;
         --purge-etcd) purge=true; shift;;
         --all) reset_all=true; purge=true; shift;;
+        --stateless) stateless=true; shift;;
         --confirm-reset) confirm_reset="$2"; shift 2;;
         --debug) RISE_LOG_LEVEL=debug; export RISE_LOG_LEVEL; shift;;
         -y|--yes|--non-interactive) die 'reset 禁止使用 -y；必须使用 --confirm-reset <RESET-AND-PURGE-ETCD:集群名|RESET-ALL:集群名>';;
@@ -42,21 +43,31 @@ assert_no_pending_expansion
 if [ "$COMPONENTS" = harbor ] && [ "$reset_all" != true ]; then
     die '默认 reset 只删除 K8s/etcd，不用于 Harbor 独立部署；彻底清理 Harbor 请使用 --all --confirm-reset RESET-ALL:<集群名>'
 fi
+if [ "$stateless" = true ] && [ "$reset_all" != true ]; then
+    die '--stateless 仅支持配合 --all --confirm-reset RESET-ALL:<集群名> 使用'
+fi
 if [ "$COMPONENTS" = harbor ]; then
     RECEIPT="${STATE_DIR}.harbor.deployment"
 else
     RECEIPT="${STATE_DIR}.deployment"
 fi
-load_maintenance_env "$explicit_env"
-for f in id last-run identity.json inventory.yaml; do [ -s "$RECEIPT/$f" ] || die "缺少本工具部署记录 ${f}，禁止接管其他集群"; done
-original=$(cat "$RECEIPT/last-run")
-[ -f "$original/config.yaml" ] && [ -f "$original/inventory.yaml" ] || die '原始运行配置不完整'
-DEPLOYMENT_ID=$(cat "$RECEIPT/id")
-new_run
-# Render inventory from requested parameters and compare it with the managed one.
-OPS_LIVE_SSH=true render_configs
-resume_check_cluster_and_roles
-cp "$original/config.yaml" "$RUN_DIR/reset-config.yaml"
+if [ "$stateless" = true ]; then
+    DEPLOYMENT_ID="stateless-$(date +%Y%m%dT%H%M%S)"
+    new_run
+    OPS_LIVE_SSH=true render_configs
+    cp "$RUN_DIR/config.yaml" "$RUN_DIR/reset-config.yaml"
+else
+    load_maintenance_env "$explicit_env"
+    for f in id last-run identity.json inventory.yaml; do [ -s "$RECEIPT/$f" ] || die "缺少本工具部署记录 ${f}，禁止接管其他集群（若本地 runtime 已清理且确认要清空当前节点，请改用 --all --stateless）"; done
+    original=$(cat "$RECEIPT/last-run")
+    [ -f "$original/config.yaml" ] && [ -f "$original/inventory.yaml" ] || die '原始运行配置不完整'
+    DEPLOYMENT_ID=$(cat "$RECEIPT/id")
+    new_run
+    # Render inventory from requested parameters and compare it with the managed one.
+    OPS_LIVE_SSH=true render_configs
+    resume_check_cluster_and_roles
+    cp "$original/config.yaml" "$RUN_DIR/reset-config.yaml"
+fi
 python3 "$ROOT/lib/managed_resources.py" --inject-yaml "$RUN_DIR/reset-config.yaml"
 chmod 600 "$RUN_DIR/reset-config.yaml"
 reset_id="reset-$(date +%Y%m%dT%H%M%S)-$$"
@@ -94,12 +105,19 @@ printf '节点:\n'; node_lines | awk -F '|' '{printf "  %s %s [%s]\n",$1,$2,$8}'
 if [ "$preview" = true ]; then log "删除预览: ${RUN_DIR}；未连接节点或卸载"; exit; fi
 linux_root; controller_lock; cluster_lock; choose_kk
 assert_no_pending_expansion
-resume_check_cluster_and_roles
-# Always collect all node identities before any node is changed.
-RUN_DIR="$RUN_DIR/check" bash "$ROOT/check.sh" --env "$ENV_FILE" --collect-only || die '节点采集失败，未执行删除'
-resume_identity "$RUN_DIR/check/summary.json" > "$RUN_DIR/node-identity.json"
-cmp -s "$RUN_DIR/node-identity.json" "$RECEIPT/identity.json" || die '节点身份与部署记录不同，未执行删除'
-resume_marker verify
+if [ "$stateless" != true ]; then
+    resume_check_cluster_and_roles
+    # Always collect all node identities before any node is changed.
+    RUN_DIR="$RUN_DIR/check" bash "$ROOT/check.sh" --env "$ENV_FILE" --collect-only || die '节点采集失败，未执行删除'
+    resume_identity "$RUN_DIR/check/summary.json" > "$RUN_DIR/node-identity.json"
+    cmp -s "$RUN_DIR/node-identity.json" "$RECEIPT/identity.json" || die '节点身份与部署记录不同，未执行删除'
+    receipt_status="$(cat "$RECEIPT/status" 2>/dev/null || true)"
+    if [ "$reset_all" = true ] || [ "$receipt_status" = running ] || [ "$receipt_status" = interrupted ]; then
+        resume_marker verify-or-absent
+    else
+        resume_marker verify
+    fi
+fi
 if [ "$reset_all" = true ]; then
     confirmation="RESET-ALL:$CLUSTER_NAME"
 else
@@ -109,7 +127,7 @@ fi
 if [ "${RISE_CLI_STATE_OWNER_PID:-}" = "$$" ]; then
     state_store_sync op-start --state-dir "$STATE_DIR" --cluster "${CLUSTER_NAME:-}" --op reset --stage reset --job-id "cli-$$"
 fi
-cp -a "$RECEIPT" "$RUN_DIR/deployment-before"
+if [ -e "$RECEIPT" ]; then cp -a "$RECEIPT" "$RUN_DIR/deployment-before"; fi
 if [ -e "$STATE_DIR" ]; then cp -a "$STATE_DIR" "$RUN_DIR/cluster-state-before"; fi
 eval "$(python3 "$ROOT/lib/managed_resources.py" --shell-env)"
 reset_phase() {

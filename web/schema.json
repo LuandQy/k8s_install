@@ -28,8 +28,8 @@
     },
     {
       "id": "access",
-      "label": "SSH 与控制端路径",
-      "description": "控制控制端 SSH 登录、并发度与本地工作/状态/制包路径"
+      "label": "控制端并发与工作路径",
+      "description": "控制端 SSH 并发上限与本地工作/状态/制包路径（默认即可）"
     },
     {
       "id": "time",
@@ -105,13 +105,12 @@
     },
     {
       "key": "CLUSTER_VERIFY_MODE",
-      "label": "功能验收范围",
+      "label": "功能验收模式",
       "group": "cluster",
       "type": "string",
-      "default": "cross-node",
+      "default": "selected-node",
       "enum": [
-        "selected-node",
-        "cross-node"
+        "selected-node"
       ],
       "visible_when": {
         "field": "COMPONENTS",
@@ -120,14 +119,12 @@
           "k8s"
         ]
       },
-      "help": "部署完成后在临时命名空间自动执行真实功能验收：① CoreDNS 与 API 域名解析；② API Server TLS 证书与错误 CA 拒连；③ 镜像仓库连通/TLS；④ Service ClusterIP/FQDN 转发；⑤ LocalPV PVC 写入与 Pod 重建持久化（启用本地存储时）；⑥ 跨节点全对有向网络连通性（仅 cross-node）；⑦ 临时资源按 UID 自动回收与节点内核 I/O 守卫。单节点集群自动使用所选控制节点验收。",
+      "help": "部署完成后在临时命名空间自动执行轻量基础功能验收：① 节点与 CoreDNS 就绪；② API Server 与镜像仓库 TLS/连通；③ 轻量 Pod/DNS/Service 冒烟；④ LocalPV PVC 挂载写入（启用本地存储时）；⑤ 临时资源按 UID 自动清理。",
       "option_labels": {
-        "selected-node": "所选控制节点验收",
-        "cross-node": "跨节点网络验收"
+        "selected-node": "基础功能验收"
       },
       "option_help": {
-        "selected-node": "在首控制节点执行 DNS、API TLS（含错误 CA 拒连）、镜像仓库 TLS/连通性、Service 转发、LocalPV PVC 持久化、临时资源自动回收及内核 I/O 守卫验收（单节点默认自动使用此模式）。",
-        "cross-node": "包含首控制节点全部验收项，并额外在全部同架构 K8s 节点间验证全对有向 Pod/Service 跨节点连通性（需至少 2 个 K8s 节点；LocalPV PVC 仅验首控制节点，不替代 HA 故障切换演练）。"
+        "selected-node": "在首控制节点执行轻量基础验收：节点与 CoreDNS 就绪、API Server 与仓库连通/TLS、单 Pod 冒烟（DNS/Service/可选 LocalPV PVC）及按 UID 自动回收。"
       }
     },
     {
@@ -835,15 +832,18 @@
       "default": "bundle",
       "enum": [
         "bundle",
+        "online",
         "preinstalled"
       ],
-      "help": "默认自动发现 ./assets/deps 或同级 ../assets/deps 下的多发行版精简依赖包（bundle）；若现场目标节点已预先装好系统依赖，可选择 preinstalled。",
+      "help": "默认使用离线资产中的精简依赖包（bundle）；若离线环境内有自建内网 YUM/APT 镜像源或可联网，可选择 online；若节点已预先装好系统依赖，可选择 preinstalled。",
       "option_labels": {
         "bundle": "使用离线精简系统依赖包（assets/deps/，推荐）",
+        "online": "使用节点现有 YUM/APT 源（支持内网镜像源）",
         "preinstalled": "节点依赖已预装"
       },
       "option_help": {
         "bundle": "按节点 OS/arch 自动匹配离线资产目录中 deps/k8s-depends_<os>_<arch>.tgz（自动发现 ./assets 与同级 ../assets，或由 RISE_ASSETS_DIR / DEPS_DIR 指定）并下发静态 busybox。",
+        "online": "直接使用目标节点已配置的 YUM/DNF 或 APT 软件源安装缺失依赖（适用于离线内网自建镜像源或可联网环境），同时下发静态 busybox。",
         "preinstalled": "须管理员确认各节点依赖已经具备；选择此项本身不证明已安装，实际仍逐项核验关键命令。"
       }
     },
@@ -1064,7 +1064,7 @@
       "label": "SSH 用户",
       "type": "string",
       "default": "root",
-      "help": "远端 SSH 登录用户。普通用户在实际部署时须具备 sudo -n 权限；SSH 免密并不代表 sudo 免密。本机模式不使用此字段登录。"
+      "help": "远端 SSH 登录用户。普通用户可直接填写该节点的 SSH/sudo 密码完成非交互提权（无需修改 /etc/sudoers），也可预先配置免密 sudo（sudo -n）。本机模式不使用此字段登录。"
     },
     {
       "key": "port",

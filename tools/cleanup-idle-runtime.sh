@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
         --env) env_file="$2"; shift 2;;
         --node) target_node="$2"; shift 2;;
         --services) services_csv="$2"; shift 2;;
-        *) die '用法: cleanup-idle-runtime.sh --env 参数.env --node 节点名 --services docker,containerd';;
+        *) die '用法: cleanup-idle-runtime.sh --env 参数.env --node 节点名 --services docker,containerd,podman,harbor';;
     esac
 done
 
@@ -22,8 +22,8 @@ IFS=',' read -r -a services <<< "$services_csv"
 [ "${#services[@]}" -ge 1 ] || die '未指定需要清理的服务'
 for svc in "${services[@]}"; do
     case "$svc" in
-        docker|containerd) ;;
-        *) die "仅允许清理空闲 docker/containerd 运行时，拒绝: $svc";;
+        docker|containerd|podman|harbor) ;;
+        *) die "仅允许清理空闲 docker/containerd、预装 podman 或受管 harbor，拒绝: $svc";;
     esac
 done
 

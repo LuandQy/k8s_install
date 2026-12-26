@@ -44,7 +44,6 @@ deployment_plan_json() {
     if [ -z "$ARTIFACT_FILE" ] || { [ ! -f "$ARTIFACT_FILE" ] && [ ! -d "$ARTIFACT_FILE" ]; }; then
         blockers=$(jq -c '.+["artifact_missing"]' <<< "$blockers")
     fi
-    if [ "$DEPS_MODE" = online ]; then blockers=$(jq -c '.+["online_dependencies_unsupported"]' <<< "$blockers"); fi
     if [ "$COMPONENTS" != harbor ] && [ "$REGISTRY_MODE" != external-registry ] && [ "$HARBOR_HTTP" = true ]; then
         blockers=$(jq -c '.+["cluster_verification_requires_https"]' <<< "$blockers")
     fi

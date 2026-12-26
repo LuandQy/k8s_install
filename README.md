@@ -126,6 +126,9 @@ sudo bash env_check.sh --data-path /data
 # 默认监听 0.0.0.0:8765 并自动提权支持完整安装（执行状态默认写入 ./runtime/web-executor，工作目录默认 ./runtime/work）
 bash deploy.sh web --port 8765
 
+# 后台常驻运行（-d）并在重启前安全清理旧 web/server.py 进程避免端口冲突（-f）
+bash deploy.sh web -f -d --port 8765
+
 # 如需将 Web 执行器状态或工作目录改存其他位置，可传 --executor-data-dir / --work-root
 bash deploy.sh web --port 8765 --executor-data-dir /data/rise-web-executor --work-root /data/rise-web
 
@@ -177,9 +180,10 @@ flowchart LR
 | `DEPS_MODE` | 适用场景与行为说明 | 节点 OS（`NODES` 第 7 列）填写示例 |
 | --- | --- | --- |
 | `bundle`（默认） | 读取 `DEPS_DIR`（留空自动发现 `./assets/deps/`、同级 `../assets/deps/` 或 `RISE_ASSETS_DIR/deps`）下精简包 `k8s-depends_<os>_<arch>.tgz`，经 [lib/os-deps.py](lib/os-deps.py) 匹配并校对包内 `manifest.txt` 后原生离线安装，同时下发静态 `/usr/local/bin/busybox`；不依赖内层 OS ISO。 | 支持全部 42 个 OS 标识（如 `ubuntu2404`、`ubuntu2204`、`rocky9`、`debian12`、`openeuler24.03sp1`、`anolis23`、`almalinux90`、`uos20-1070a`、`kylinv10sp3-2403`），并兼容旧名 `ubuntu-24.04-debs`、`ubuntu-22.04-debs`、`kylin-v10SP3-2403-rpms` |
+| `online` | 目标机可访问内网 YUM/APT 镜像源时直接在线安装系统依赖，同时下发静态 `busybox`；适合无对应离线依赖包但有内部源的环境。 | 同 `bundle` |
 | `preinstalled` | 目标机已人工预装所需命令；`deps.sh` 执行只读检查并在下发静态 `busybox` 后通过，缺包即停。 | 同 `bundle` |
 
-> 说明：完整离线交付已全面收敛为 `bundle`（默认）与 `preinstalled`，已彻底移除 `iso` 与 `online` 模式；`deps` 阶段由 `kk` 并发调用 `kk-project/roles/rise/deps/files/deps.sh` 执行。对未预置 legacy `ebtables` 但已安装 `nft` 的现代发行版（如 Rocky 9、AlmaLinux 9、Anolis 23、openEuler 24），`deps.sh` 自动通过 `nftables` 门禁放行。
+> 说明：完整离线交付默认推荐 `bundle`，同时保留 `online`（内网源）与 `preinstalled`（预装检查），已移除 `iso` 模式；`deps` 阶段由 `kk` 并发调用 `kk-project/roles/rise/deps/files/deps.sh` 执行。对未预置 legacy `ebtables` 但已安装 `nft` 的现代发行版（如 Rocky 9、AlmaLinux 9、Anolis 23、openEuler 24），`deps.sh` 自动通过 `nftables` 门禁放行。对老基线信创系统（如 Kylin V10 SP3，glibc 2.28 / cgroup v1），若冷资产包含多架构 `containerd-static-*`，`lib/render.sh` 会自动启用静态 `containerd` 二进制。
 
 ### 5.2 校验、计划与一键首装
 
